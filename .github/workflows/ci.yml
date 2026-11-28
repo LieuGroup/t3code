@@ -60,25 +60,41 @@ jobs:
 
           files=""
           if [[ -n "$base" ]] && git fetch --depth=1 origin "$base" >/dev/null 2>&1; then
-            files="$(git diff --name-only "$base"..HEAD || true)"
+            files="$(git diff --name-only --no-renames "$base"..HEAD || true)"
           fi
 
           # Fail open: CI is cheap enough here that an unresolved diff should test everything.
           if [[ -z "$files" ]]; then
-            files=$'packages/bot-core/package.json\napps/server/package.json\napps/web/package.json'
+            files=$'apps/server/package.json\napps/web/package.json'
+            if compgen -G "packages/bot-*" >/dev/null; then
+              files=$'packages/bot-core/package.json\n'"$files"
+            fi
           fi
 
           bot=false
           server=false
           web=false
+          bot_packages_exist=false
+          if compgen -G "packages/bot-*" >/dev/null; then
+            bot_packages_exist=true
+          fi
+
           if grep -Eq '^packages/bot-' <<<"$files"; then
             bot=true
           fi
-          if grep -Eq '^apps/server/' <<<"$files" || [[ "$bot" == true ]]; then
+          # apps/server depends on most workspace packages, so package changes need its checks.
+          if grep -Eq '^(apps/server/|packages/)' <<<"$files" || [[ "$bot" == true ]]; then
             server=true
           fi
-          if grep -Eq '^apps/web/' <<<"$files"; then
+          if grep -Eq '^(apps/web/|packages/(bot-ui|client-runtime|contracts|shared|provider-core|secret-provider-))' <<<"$files"; then
             web=true
+          fi
+          if grep -Eq '^(package.json|pnpm-lock.yaml|pnpm-workspace.yaml|tsconfig.base.json|tsconfig.effect.json|vite.config.ts)$' <<<"$files"; then
+            server=true
+            web=true
+            if [[ "$bot_packages_exist" == true ]]; then
+              bot=true
+            fi
           fi
           if grep -Eq '^\.github/(workflows/ci\.yml|actions/setup-ci-deps/)' <<<"$files"; then
             server=true
