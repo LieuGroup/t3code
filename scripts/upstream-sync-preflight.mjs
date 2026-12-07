@@ -50,6 +50,8 @@ let openSyncPrs = [];
 const ghCheck = run("gh", [
   "pr",
   "list",
+  "--repo",
+  "LieuGroup/t3code",
   "--state",
   "open",
   "--search",

@@ -100,7 +100,14 @@ Use Node 26 if system `node` is older (`node:sea` is required by `HostProcess.ts
 
 ## 5. Auto-merge vs Draft PR policy
 
-Always push the sync branch and open a PR (`chore(sync): merge upstream/main (YYYY-MM-DD)`) with:
+Always push the sync branch to `origin` and open the PR **explicitly against `--repo LieuGroup/t3code`** (never bare `gh pr create` or `pull_request_create`, which can target parent `pingdotgg/t3code` on a GitHub fork!):
+
+```bash
+git push -u origin "$BRANCH"
+gh pr create --repo LieuGroup/t3code --base main --head "$BRANCH" --title "chore(sync): merge upstream/main (${DATE})" --body "..." # add --draft when not autoMergeEligible
+```
+
+Include in the PR body:
 
 - Exact commit count & SHA range (`<base>..<upstream>`).
 - Conflict resolution table (every `LILBOT-HOOK` file touched and how it was verified).
