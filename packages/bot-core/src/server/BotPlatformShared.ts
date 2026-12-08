@@ -40,6 +40,7 @@ import * as BotDecisionServiceModule from "../decisions/BotDecisionService.ts";
 import * as BotLoopServiceModule from "../loops/BotLoopService.ts";
 import * as BotMemoryServiceModule from "../memory/BotMemoryService.ts";
 import * as BotMemoryReviewerModule from "../memory/BotMemoryReviewer.ts";
+import * as BotPlaybookServiceModule from "../playbooks/BotPlaybookService.ts";
 import * as BotRegistryServiceModule from "../registry/BotRegistryService.ts";
 import * as BotSessionServiceModule from "../sessions/BotSessionService.ts";
 import * as BotMcpConnectionsServiceModule from "../mcp/BotMcpConnectionsService.ts";
@@ -553,6 +554,7 @@ export const layerHooks = Layer.effect(
       if (Option.isSome(eventsOption)) {
         yield* eventsOption.value.publish({ type: "cockpitChanged" });
         yield* eventsOption.value.publish({ type: "memoryChanged" });
+        yield* eventsOption.value.publish({ type: "playbooksChanged" });
       }
     });
 
@@ -882,6 +884,7 @@ export const makeBotSystemMcpRuntime = (input: {
   readonly registry: BotRegistryServiceModule.BotRegistryService["Service"];
   readonly connections: BotMcpConnectionsServiceModule.BotMcpConnectionsService["Service"];
   readonly cockpit?: BotCockpitServiceModule.BotCockpitService["Service"];
+  readonly playbooks?: BotPlaybookServiceModule.BotPlaybookService["Service"];
   readonly decisions?: BotDecisionServiceModule.BotDecisionService["Service"];
   readonly loops?: BotLoopServiceModule.BotLoopService["Service"];
   readonly events?: BotPlatformEventBus["Service"];
@@ -1081,6 +1084,70 @@ export const makeBotSystemMcpRuntime = (input: {
               .pipe(
                 Effect.tap(() => input.events?.publish({ type: "cockpitChanged" }) ?? Effect.void),
               ),
+        }),
+    ...(input.playbooks === undefined
+      ? {}
+      : {
+          playbookList: Effect.fn("playbookList")(function* ({ botId }) {
+            const bot = yield* input.registry.getBot(botId);
+            return yield* input.playbooks!.listPlaybooks({
+              botId,
+              workspacePath: bot.workspacePath,
+            });
+          }),
+          playbookRead: Effect.fn("playbookRead")(function* ({ botId, slug }) {
+            const bot = yield* input.registry.getBot(botId);
+            return yield* input.playbooks!.readPlaybook({
+              botId,
+              workspacePath: bot.workspacePath,
+              slug,
+            });
+          }),
+          playbookSave: Effect.fn("playbookSave")(function* ({ botId, slug, content }) {
+            const bot = yield* input.registry.getBot(botId);
+            const saved = yield* input.playbooks!.savePlaybook({
+              botId,
+              workspacePath: bot.workspacePath,
+              slug,
+              content,
+            });
+            yield* input.events?.publish({ type: "playbooksChanged" }) ?? Effect.void;
+            yield* (
+              input.usageLog?.recordBestEffort({
+                surface: "mcp",
+                category: "playbook",
+                eventType: "playbook.saved",
+                botId,
+                payload: {
+                  slug: saved.playbook.slug,
+                  sizeBytes: saved.playbook.sizeBytes,
+                },
+              }) ?? Effect.void
+            );
+            return saved;
+          }),
+          playbookDelete: Effect.fn("playbookDelete")(function* ({ botId, slug }) {
+            const bot = yield* input.registry.getBot(botId);
+            const deleted = yield* input.playbooks!.deletePlaybook({
+              botId,
+              workspacePath: bot.workspacePath,
+              slug,
+            });
+            yield* input.events?.publish({ type: "playbooksChanged" }) ?? Effect.void;
+            yield* (
+              input.usageLog?.recordBestEffort({
+                surface: "mcp",
+                category: "playbook",
+                eventType: "playbook.deleted",
+                botId,
+                payload: {
+                  slug: deleted.slug,
+                  deleted: deleted.deleted,
+                },
+              }) ?? Effect.void
+            );
+            return deleted;
+          }),
         }),
     ...(input.decisions === undefined
       ? {}

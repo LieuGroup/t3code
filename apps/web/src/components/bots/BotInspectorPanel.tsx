@@ -28,6 +28,7 @@ import { BotAutonomyControls } from "./BotAutonomyControls";
 import { BotDecisionQueue } from "./BotDecisionQueue";
 import { BotInspectorAppAccess } from "./BotInspectorAppAccess";
 import { BotInspectorIdentity } from "./BotInspectorIdentity";
+import { BotInspectorPlaybooks } from "./BotInspectorPlaybooks";
 import { BotInspectorSessions } from "./BotInspectorSessions";
 import { BotMemoryAddFact } from "./BotMemoryAddFact";
 import { BotMemoryFactRow } from "./BotMemoryFactRow";
@@ -486,6 +487,9 @@ export function BotInspectorPanel({ threadRef }: { readonly threadRef: ScopedThr
         }
       >
         <BotInspectorMemory environmentId={environmentId} bot={bot} />
+      </InspectorSection>
+      <InspectorSection title={"Playbooks"}>
+        <BotInspectorPlaybooks key={bot.id} environmentId={environmentId} bot={bot} />
       </InspectorSection>
       <InspectorSection
         title={"Services"}

@@ -116,6 +116,20 @@ export interface BotSystemMcpRuntime {
     readonly valueJson: string;
   }) => RuntimeEffect;
   readonly stateDelete?: (input: { readonly botId: BotId; readonly key: string }) => RuntimeEffect;
+  readonly playbookList?: (input: { readonly botId: BotId }) => RuntimeEffect;
+  readonly playbookRead?: (input: {
+    readonly botId: BotId;
+    readonly slug: string;
+  }) => RuntimeEffect;
+  readonly playbookSave?: (input: {
+    readonly botId: BotId;
+    readonly slug: string;
+    readonly content: string;
+  }) => RuntimeEffect;
+  readonly playbookDelete?: (input: {
+    readonly botId: BotId;
+    readonly slug: string;
+  }) => RuntimeEffect;
   readonly decisionPropose?: (input: {
     readonly botId: BotId;
     readonly actionClass: string;
@@ -304,6 +318,19 @@ const fullTools = [
         key: text,
         prefix: text,
         valueJson: text,
+      },
+      ["action"],
+    ),
+  },
+  {
+    name: "bot_playbook",
+    description:
+      "List, read, save, or delete Markdown SOP/playbook documents in this bot's workspace (playbooks/<slug>.md, up to 64 KB each). Use for detailed repeatable procedures, checklists, and runbooks instead of long memory facts.",
+    inputSchema: objectSchema(
+      {
+        action: { type: "string", enum: ["list", "read", "save", "delete"] },
+        slug: text,
+        content: text,
       },
       ["action"],
     ),
@@ -706,7 +733,8 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
       failure !== null &&
       "_tag" in failure &&
       typeof (failure as { readonly _tag?: unknown })._tag === "string" &&
-      (failure as { readonly _tag: string })._tag.startsWith("BotMemory") &&
+      ((failure as { readonly _tag: string })._tag.startsWith("BotMemory") ||
+        (failure as { readonly _tag: string })._tag.startsWith("BotPlaybook")) &&
       "message" in failure &&
       typeof (failure as { readonly message?: unknown }).message === "string"
         ? (failure as { readonly message: string }).message
@@ -868,6 +896,37 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
         return yield* run(input.runtime.stateDelete({ botId: bot, key }));
       }
       return rpcError(id, -32602, "action must be list, set, or delete.");
+    }
+    case "bot_playbook": {
+      const action = requiredString(args.action);
+      const unsupported = () =>
+        rpcError(id, -32000, "Playbook tools are unavailable on this bot host.");
+      if (action === "list") {
+        if (input.runtime.playbookList === undefined) return unsupported();
+        return yield* run(input.runtime.playbookList({ botId: bot }));
+      }
+      if (action === "read") {
+        const slug = requiredString(args.slug);
+        if (slug === null) return rpcError(id, -32602, "slug is required.");
+        if (input.runtime.playbookRead === undefined) return unsupported();
+        return yield* run(input.runtime.playbookRead({ botId: bot, slug }));
+      }
+      if (action === "save") {
+        const slug = requiredString(args.slug);
+        const content = typeof args.content === "string" ? args.content : null;
+        if (slug === null || content === null) {
+          return rpcError(id, -32602, "slug and content are required.");
+        }
+        if (input.runtime.playbookSave === undefined) return unsupported();
+        return yield* run(input.runtime.playbookSave({ botId: bot, slug, content }));
+      }
+      if (action === "delete") {
+        const slug = requiredString(args.slug);
+        if (slug === null) return rpcError(id, -32602, "slug is required.");
+        if (input.runtime.playbookDelete === undefined) return unsupported();
+        return yield* run(input.runtime.playbookDelete({ botId: bot, slug }));
+      }
+      return rpcError(id, -32602, "action must be list, read, save, or delete.");
     }
     case "bot_decision": {
       const action = requiredString(args.action);

@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 
 import type { BotMcpLazyToolDescriptor, BotMcpToolCallResult } from "./BotMcpConnectionsService.ts";
 import type * as BotDecisionServiceModule from "../decisions/BotDecisionService.ts";
+import { BotPlaybookValidationError } from "../playbooks/BotPlaybookService.ts";
 import { makeAuthorizeServiceCall } from "../server/BotPlatformShared.ts";
 import {
   handleBotMcpRequest,
@@ -104,6 +105,7 @@ describe("BotSystemMcp", () => {
           "bot_work_context",
           "bot_connection",
           "bot_state",
+          "bot_playbook",
           "bot_decision",
           "bot_trigger",
           "bot_worker_track",
@@ -467,6 +469,91 @@ describe("BotSystemMcp", () => {
       // Raw tool arguments never leak into telemetry.
       assert.strictEqual(JSON.stringify(telemetry).includes("secret-query-text"), false);
       assert.strictEqual(JSON.stringify(telemetry).includes("amount"), false);
+    }),
+  );
+
+  it.effect("routes bot_playbook list, read, save, delete and surfaces validation errors", () =>
+    Effect.gen(function* () {
+      const calls: Array<string> = [];
+      const playbookRuntime: BotSystemMcpRuntime = {
+        ...runtime([]),
+        playbookList: (input) =>
+          Effect.sync(() => (calls.push(`list:${input.botId}`), { playbooks: [] })),
+        playbookRead: (input) =>
+          Effect.sync(
+            () => (
+              calls.push(`read:${input.slug}`),
+              { playbook: { slug: input.slug, content: "# SOP" } }
+            ),
+          ),
+        playbookSave: (input) =>
+          input.slug === "bad!"
+            ? Effect.fail(new BotPlaybookValidationError({ field: "slug", reason: "invalid slug" }))
+            : Effect.sync(
+                () => (
+                  calls.push(`save:${input.slug}:${input.content.length}`),
+                  { playbook: { slug: input.slug, content: input.content } }
+                ),
+              ),
+        playbookDelete: (input) =>
+          Effect.sync(
+            () => (calls.push(`delete:${input.slug}`), { deleted: true, slug: input.slug }),
+          ),
+      };
+      const call = (id: number, args: Record<string, unknown>) =>
+        handleBotMcpRequest({
+          masterSecret,
+          authorization: `Bearer ${mintBotMcpToken(masterSecret, botId)}`,
+          knownBotIds: [botId],
+          body: {
+            jsonrpc: "2.0",
+            id,
+            method: "tools/call",
+            params: { name: "bot_playbook", arguments: args },
+          },
+          runtime: playbookRuntime,
+          connections,
+        });
+
+      const listed = yield* call(1, { action: "list" });
+      assert.strictEqual(listed.status, 200);
+      const saved = yield* call(2, { action: "save", slug: "deploy", content: "# Deploy" });
+      assert.strictEqual(saved.status, 200);
+      const read = yield* call(3, { action: "read", slug: "deploy" });
+      assert.strictEqual(read.status, 200);
+      const deleted = yield* call(4, { action: "delete", slug: "deploy" });
+      assert.strictEqual(deleted.status, 200);
+      assert.deepStrictEqual(calls, [
+        `list:${botId}`,
+        "save:deploy:8",
+        "read:deploy",
+        "delete:deploy",
+      ]);
+
+      // Parameter validation errors
+      const missingSlug = yield* call(5, { action: "read" });
+      assert.strictEqual((missingSlug.body as { error: { code: number } }).error.code, -32602);
+      const missingContent = yield* call(6, { action: "save", slug: "deploy" });
+      assert.strictEqual((missingContent.body as { error: { code: number } }).error.code, -32602);
+      const badAction = yield* call(7, { action: "rename" });
+      assert.strictEqual((badAction.body as { error: { code: number } }).error.code, -32602);
+
+      // Domain BotPlaybookValidationError message surfaces cleanly
+      const domainErr = yield* call(8, { action: "save", slug: "bad!", content: "# X" });
+      assert.strictEqual((domainErr.body as { error: { code: number } }).error.code, -32000);
+      assert.include(
+        (domainErr.body as { error: { message: string } }).error.message,
+        "Invalid bot playbook slug",
+      );
+
+      // Unsupported host returns -32000
+      const unsupported = yield* request({
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "bot_playbook", arguments: { action: "list" } },
+      });
+      assert.strictEqual((unsupported.body as { error: { code: number } }).error.code, -32000);
     }),
   );
 });

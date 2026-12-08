@@ -44,6 +44,7 @@ import * as BotRegistryServiceModule from "@t3tools/bot-core/registry/BotRegistr
 import * as BotSessionServiceModule from "@t3tools/bot-core/sessions/BotSessionService";
 import * as BotMemoryServiceModule from "@t3tools/bot-core/memory/BotMemoryService";
 import * as BotMemoryReviewerModule from "@t3tools/bot-core/memory/BotMemoryReviewer";
+import * as BotPlaybookServiceModule from "@t3tools/bot-core/playbooks/BotPlaybookService";
 import * as BotMcpConnectionsServiceModule from "@t3tools/bot-core/mcp/connections";
 import * as BotUsageLogServiceModule from "@t3tools/bot-core/telemetry/BotUsageLogService";
 import * as Context from "effect/Context";
@@ -504,6 +505,18 @@ export class BotPlatformServer extends Context.Service<
     readonly usageSummary: (
       input: typeof BotPlatformRpcSchemas.usageSummary.input.Type,
     ) => Effect.Effect<typeof BotPlatformRpcSchemas.usageSummary.output.Type, BotPlatformError>;
+    readonly playbooksList: (
+      input: typeof BotPlatformRpcSchemas.playbooksList.input.Type,
+    ) => Effect.Effect<typeof BotPlatformRpcSchemas.playbooksList.output.Type, BotPlatformError>;
+    readonly playbooksRead: (
+      input: typeof BotPlatformRpcSchemas.playbooksRead.input.Type,
+    ) => Effect.Effect<typeof BotPlatformRpcSchemas.playbooksRead.output.Type, BotPlatformError>;
+    readonly playbooksSave: (
+      input: typeof BotPlatformRpcSchemas.playbooksSave.input.Type,
+    ) => Effect.Effect<typeof BotPlatformRpcSchemas.playbooksSave.output.Type, BotPlatformError>;
+    readonly playbooksDelete: (
+      input: typeof BotPlatformRpcSchemas.playbooksDelete.input.Type,
+    ) => Effect.Effect<typeof BotPlatformRpcSchemas.playbooksDelete.output.Type, BotPlatformError>;
     readonly subscribe: Stream.Stream<BotPlatformPushEvent>;
     readonly botMcpRuntime: BotSystemMcpRuntime;
     readonly t3AppBridge: BotT3AppBridge;
@@ -519,6 +532,7 @@ export const layer = Layer.effect(
     const decisions = yield* BotDecisionServiceModule.BotDecisionService;
     const loops = yield* BotLoopServiceModule.BotLoopService;
     const memory = yield* BotMemoryServiceModule.BotMemoryService;
+    const playbooks = yield* BotPlaybookServiceModule.BotPlaybookService;
     const reviewer = yield* BotMemoryReviewerModule.BotMemoryReviewer;
     const connections = yield* BotMcpConnectionsServiceModule.BotMcpConnectionsService;
     const events = yield* BotPlatformEventBus;
@@ -1480,6 +1494,7 @@ export const layer = Layer.effect(
     const cockpitChanged = publish(events, "cockpitChanged");
     const decisionsChanged = publish(events, "decisionsChanged");
     const loopsChanged = publish(events, "loopsChanged");
+    const playbooksChanged = publish(events, "playbooksChanged");
 
     const service = BotPlatformServer.of({
       botsList: () => mapRpcError(registry.listBots()),
@@ -2223,6 +2238,74 @@ export const layer = Layer.effect(
         usageLogOption._tag === "Some"
           ? mapRpcError(usageLogOption.value.summarize(input))
           : Effect.fail(new BotPlatformError({ detail: "Usage logging is unavailable." })),
+      playbooksList: (input) =>
+        mapRpcError(
+          Effect.gen(function* () {
+            const bot = yield* registry.getBot(input.botId);
+            return yield* playbooks.listPlaybooks({
+              botId: input.botId,
+              workspacePath: bot.workspacePath,
+            });
+          }),
+        ),
+      playbooksRead: (input) =>
+        mapRpcError(
+          Effect.gen(function* () {
+            const bot = yield* registry.getBot(input.botId);
+            return yield* playbooks.readPlaybook({
+              botId: input.botId,
+              workspacePath: bot.workspacePath,
+              slug: input.slug,
+            });
+          }),
+        ),
+      playbooksSave: (input) =>
+        mapRpcError(
+          Effect.gen(function* () {
+            const bot = yield* registry.getBot(input.botId);
+            const saved = yield* playbooks.savePlaybook({
+              botId: input.botId,
+              workspacePath: bot.workspacePath,
+              slug: input.slug,
+              content: input.content,
+            });
+            yield* playbooksChanged;
+            yield* trackUsage({
+              surface: "server",
+              category: "playbook",
+              eventType: "playbook.saved",
+              botId: input.botId,
+              payload: {
+                slug: saved.playbook.slug,
+                sizeBytes: saved.playbook.sizeBytes,
+              },
+            });
+            return saved;
+          }),
+        ),
+      playbooksDelete: (input) =>
+        mapRpcError(
+          Effect.gen(function* () {
+            const bot = yield* registry.getBot(input.botId);
+            const deleted = yield* playbooks.deletePlaybook({
+              botId: input.botId,
+              workspacePath: bot.workspacePath,
+              slug: input.slug,
+            });
+            yield* playbooksChanged;
+            yield* trackUsage({
+              surface: "server",
+              category: "playbook",
+              eventType: "playbook.deleted",
+              botId: input.botId,
+              payload: {
+                slug: deleted.slug,
+                deleted: deleted.deleted,
+              },
+            });
+            return deleted;
+          }),
+        ),
       subscribe: events.subscribe,
       botMcpRuntime: makeBotSystemMcpRuntime({
         memory,
@@ -2230,6 +2313,7 @@ export const layer = Layer.effect(
         registry,
         connections,
         cockpit,
+        playbooks,
         decisions,
         loops,
         events,

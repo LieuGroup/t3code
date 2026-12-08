@@ -323,6 +323,12 @@ export const RPC_REQUIRED_SCOPES = {
   [BOT_PLATFORM_WS_METHODS.triggersDelete]: AuthOrchestrationOperateScope,
   [BOT_PLATFORM_WS_METHODS.triggersRunNow]: AuthOrchestrationOperateScope,
   [BOT_PLATFORM_WS_METHODS.usageRecord]: AuthOrchestrationOperateScope,
+  // BEGIN LILBOT-HOOK: bot-playbooks-rpc
+  [BOT_PLATFORM_WS_METHODS.playbooksList]: AuthOrchestrationReadScope,
+  [BOT_PLATFORM_WS_METHODS.playbooksRead]: AuthOrchestrationReadScope,
+  [BOT_PLATFORM_WS_METHODS.playbooksSave]: AuthOrchestrationOperateScope,
+  [BOT_PLATFORM_WS_METHODS.playbooksDelete]: AuthOrchestrationOperateScope,
+  // END LILBOT-HOOK
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
 
 export function requiredScopeForRpcMethod(method: string): AuthEnvironmentScope {
