@@ -63,13 +63,21 @@ The platform already establishes the core invariants that later superapp layers 
   called on demand ([BotSystemMcp.ts](../../packages/bot-core/src/mcp/BotSystemMcp.ts)) without
   busting prompt caches or leaking secrets into contracts, prompts, or client payloads. OAuth flows
   surface as stateful in-chat cards ([BotSignInCard.tsx](../../apps/web/src/components/bots/BotSignInCard.tsx)).
-- **Ambient workspace awareness and T3 bridge.** Bots with app access receive compact
-  `<t3_workspace>` delta snapshots and call scoped T3 Code tools via
+- **Ambient workspace awareness, native T3 Code dispatch, and worker wakeup.** Bots with app access
+  receive compact `<t3_workspace>` delta snapshots and call scoped T3 Code tools via
   [BotT3AppBridge.ts](../../apps/server/src/botPlatform/BotT3AppBridge.ts) (`off` | `read` |
-  `work`, plus opt-in browser and device toggles). Note: the synthetic
-  `thread:bot-bridge:${botId}` scope is intentional so concurrent `revokeThread` during session
-  rotation cannot kill an active bridge call; pass real thread IDs in tool payloads rather than
-  rebinding the `/mcp` token.
+  `work`, plus opt-in browser and device toggles). Ephemeral `/mcp` tokens bind to the bot's live
+  active thread and `providerInstanceId` while a run is in flight (passing upstream `McpToolAccess`
+  `loadCaller` / `assertLiveCaller` checks for native tools such as `t3_thread_launch`,
+  `t3_thread_send`, and `delegate_task`), fall back to synthetic `thread:bot-bridge:${botId}` for
+  out-of-turn reads, and preserve the Streamable HTTP `mcp-session-id` across `initialize` →
+  `tools/list` → `tools/call`. `t3_thread_launch` auto-defaults `projectId` (sole bound code
+  project) and `modelSelection` (`coderModelSelection`), then auto-registers the worker in
+  `bot_tracked_workers`. When a tracked worker completes, fails, or pauses for approval,
+  `BotWorkerLifecycleRegistry` reads its summary from `ProjectionStoreV2`, indexes `source: "worker"`
+  history, and wakes the owning bot's active thread via `ThreadManagementService.sendToThread`
+  (`mode: "queue"`, 1.5 s per-bot batching) while surfacing clickable worker links in the Bot
+  Inspector.
 - **Self-analytics usage log.** Bot lifecycle, cockpit, decision, loop, and MCP tool events land in
   the `bot_usage_events` SQLite table plus a `<stateDir>/bot-usage-events.jsonl` NDJSON mirror
   (`0600`, scrubbed metadata only — no prompts, secrets, or raw tool arguments) via

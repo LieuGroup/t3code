@@ -6,6 +6,7 @@ import {
   type BotSession,
   type BotTrackedWorkerState,
   type BotUsageRecordItem,
+  type ProjectId,
   type ThreadId,
   type TurnId,
 } from "@t3tools/contracts";
@@ -102,6 +103,67 @@ export const layerWorkspaceContextRegistry = Layer.effect(
       ) {
         const provider = yield* Ref.get(ref);
         return provider === null ? null : yield* provider(botId);
+      }),
+    });
+  }),
+);
+
+export interface BotWorkerWakeupEvent {
+  readonly botId: BotId;
+  readonly workerThreadId: ThreadId;
+  readonly projectId: ProjectId | null;
+  readonly purpose: string;
+  readonly state: BotTrackedWorkerState;
+  readonly summary: string | null;
+  readonly occurredAt: string;
+}
+
+export interface BotWorkerLifecycleDelegate {
+  readonly readWorkerSummary?: (input: {
+    readonly workerThreadId: ThreadId;
+    readonly state: BotTrackedWorkerState;
+  }) => Effect.Effect<string | null>;
+  readonly notifyBot?: (event: BotWorkerWakeupEvent) => Effect.Effect<void>;
+}
+
+/**
+ * Late-bound registry allowing `BotPlatformServer` (which holds `ProjectionStoreV2` and
+ * `ThreadManagementService`) to extract worker summaries and wake the owning bot thread without
+ * coupling `bot-core` to server orchestration.
+ */
+export class BotWorkerLifecycleRegistry extends Context.Service<
+  BotWorkerLifecycleRegistry,
+  {
+    readonly register: (delegate: BotWorkerLifecycleDelegate) => Effect.Effect<void>;
+    readonly readWorkerSummary: (input: {
+      readonly workerThreadId: ThreadId;
+      readonly state: BotTrackedWorkerState;
+    }) => Effect.Effect<string | null>;
+    readonly notifyBot: (event: BotWorkerWakeupEvent) => Effect.Effect<void>;
+  }
+>()("@t3tools/bot-core/server/BotPlatformShared/BotWorkerLifecycleRegistry") {}
+
+export const layerWorkerLifecycleRegistry = Layer.effect(
+  BotWorkerLifecycleRegistry,
+  Effect.gen(function* () {
+    const ref = yield* Ref.make<BotWorkerLifecycleDelegate | null>(null);
+    return BotWorkerLifecycleRegistry.of({
+      register: Effect.fn("BotWorkerLifecycleRegistry.register")(
+        (delegate: BotWorkerLifecycleDelegate) => Ref.set(ref, delegate),
+      ),
+      readWorkerSummary: Effect.fn("BotWorkerLifecycleRegistry.readWorkerSummary")(
+        function* (input) {
+          const delegate = yield* Ref.get(ref);
+          return delegate?.readWorkerSummary === undefined
+            ? null
+            : yield* delegate.readWorkerSummary(input);
+        },
+      ),
+      notifyBot: Effect.fn("BotWorkerLifecycleRegistry.notifyBot")(function* (event) {
+        const delegate = yield* Ref.get(ref);
+        if (delegate?.notifyBot !== undefined) {
+          yield* delegate.notifyBot(event);
+        }
       }),
     });
   }),
@@ -276,6 +338,7 @@ export const layerHooks = Layer.effect(
     const loops = yield* BotLoopServiceModule.BotLoopService;
     const eventsOption = yield* Effect.serviceOption(BotPlatformEventBus);
     const workspaceContextOption = yield* Effect.serviceOption(BotWorkspaceContextRegistry);
+    const workerLifecycleOption = yield* Effect.serviceOption(BotWorkerLifecycleRegistry);
     const usageLogOption = yield* Effect.serviceOption(BotUsageLogServiceModule.BotUsageLogService);
     const trackUsage = (event: BotUsageRecordItem) =>
       usageLogOption._tag === "Some" ? usageLogOption.value.recordBestEffort(event) : Effect.void;
@@ -446,15 +509,27 @@ export const layerHooks = Layer.effect(
           // produces worker milestones.
           const session = yield* sessions.getSessionByThreadId(input.threadId);
           if (Option.isSome(session)) return;
+          const trackedWorkers = yield* loops.listTrackedWorkers({ activeOnly: false });
+          if (!trackedWorkers.some((worker) => worker.workerThreadId === input.threadId)) return;
+          const occurredAt = input.occurredAt ?? DateTime.formatIso(yield* DateTime.now);
+          const resolvedSummary =
+            input.summary !== undefined
+              ? input.summary
+              : Option.isSome(workerLifecycleOption)
+                ? yield* workerLifecycleOption.value
+                    .readWorkerSummary({ workerThreadId: input.threadId, state: input.state })
+                    .pipe(Effect.orElseSucceed(() => null))
+                : null;
           const delivered = yield* loops.recordWorkerMilestone({
             workerThreadId: input.threadId,
             state: input.state,
-            ...(input.summary === undefined ? {} : { summary: input.summary }),
-            nowIso: input.occurredAt ?? DateTime.formatIso(yield* DateTime.now),
+            ...(resolvedSummary === null ? {} : { summary: resolvedSummary }),
+            nowIso: occurredAt,
           });
           if (delivered.length === 0) return;
           for (const worker of delivered) {
-            if (input.summary !== undefined && input.summary.trim().length > 0) {
+            const effectiveSummary = resolvedSummary ?? worker.lastSummary;
+            if (effectiveSummary !== null && effectiveSummary.trim().length > 0) {
               const conversation = yield* sessions
                 .getMainConversation({ botId: worker.botId })
                 .pipe(Effect.orElseSucceed(() => null));
@@ -466,11 +541,24 @@ export const layerHooks = Layer.effect(
                     botId: worker.botId,
                     role: "system",
                     source: "worker",
-                    text: `[Worker ${input.state}] ${worker.purpose}: ${input.summary.trim()}`,
-                    occurredAt: input.occurredAt ?? DateTime.formatIso(yield* DateTime.now),
+                    text: `[Worker ${input.state}] ${worker.purpose}: ${effectiveSummary.trim()}`,
+                    occurredAt,
                   })
                   .pipe(Effect.ignore);
               }
+            }
+            if (Option.isSome(workerLifecycleOption)) {
+              yield* workerLifecycleOption.value
+                .notifyBot({
+                  botId: worker.botId,
+                  workerThreadId: input.threadId,
+                  projectId: worker.projectId,
+                  purpose: worker.purpose,
+                  state: input.state,
+                  summary: effectiveSummary,
+                  occurredAt,
+                })
+                .pipe(Effect.ignore);
             }
             yield* trackUsage({
               surface: "server",
@@ -478,7 +566,7 @@ export const layerHooks = Layer.effect(
               eventType: "worker.milestone",
               botId: worker.botId,
               threadId: input.threadId,
-              occurredAt: input.occurredAt,
+              occurredAt,
               payload: { state: input.state },
             });
           }

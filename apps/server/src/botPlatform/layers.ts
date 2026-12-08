@@ -3,6 +3,7 @@ import {
   layerConfig,
   layerEventBus,
   layerHooks,
+  layerWorkerLifecycleRegistry,
   layerWorkspaceContextRegistry,
 } from "@t3tools/bot-core/server/BotPlatformShared";
 import * as BotRegistryService from "@t3tools/bot-core/registry/BotRegistryService";
@@ -24,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as ServerConfig from "../config.ts";
+import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import { resolveBotOAuthRedirectUri } from "./BotMcpRoute.ts";
 import { layerReviewExecutor } from "./BotMemoryReviewExecutor.ts";
 import * as BotPlatformServer from "./BotPlatformServer.ts";
@@ -80,11 +82,13 @@ export const layerBotPlatformCore = Layer.unwrap(
       Layer.provide(layerPlatformConfig),
       Layer.provide(layerEventBus),
       Layer.provide(layerWorkspaceContextRegistry),
+      Layer.provide(layerWorkerLifecycleRegistry),
     );
     return Layer.mergeAll(
       layerPlatformConfig,
       layerEventBus,
       layerWorkspaceContextRegistry,
+      layerWorkerLifecycleRegistry,
       layerDomain,
       layerPlatformHooks,
     );
@@ -93,4 +97,5 @@ export const layerBotPlatformCore = Layer.unwrap(
 
 export const layerBotPlatformServer = BotPlatformServer.layer.pipe(
   Layer.provideMerge(layerBotPlatformCore),
+  Layer.provide(ProjectionStoreV2.layer),
 );

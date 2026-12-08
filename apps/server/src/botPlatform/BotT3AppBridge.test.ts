@@ -1,6 +1,13 @@
 // @effect-diagnostics globalJsonInEffect:off nodeBuiltinImport:off anyUnknownInErrorContext:off -- the mock `/mcp` listener speaks raw JSON-RPC over node:http so the bridge is exercised over a real socket, and the bridge's dependency slices keep upstream error types opaque.
 import { assert, describe, it } from "@effect/vitest";
-import { BotId, ProjectId, ThreadId, type BotAppAccess, type BotProfile } from "@t3tools/contracts";
+import {
+  BotId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type BotAppAccess,
+  type BotProfile,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeHttp from "node:http";
@@ -150,7 +157,11 @@ interface MockMcpServer {
   readonly port: number;
   readonly requests: Array<JsonRpcRequest>;
   readonly authorizations: Array<string>;
+  readonly sessionIds: Array<string | undefined>;
 }
+
+/** Mirrors the real `/mcp` transport: everything after `initialize` needs its session id. */
+const MOCK_SESSION_ID = "mock-session";
 
 const startMockMcpServer = (
   handle: (request: JsonRpcRequest) => unknown | undefined,
@@ -160,6 +171,7 @@ const startMockMcpServer = (
       new Promise<MockMcpServer & { readonly close: () => Promise<void> }>((resolve, reject) => {
         const requests: Array<JsonRpcRequest> = [];
         const authorizations: Array<string> = [];
+        const sessionIds: Array<string | undefined> = [];
         const server = NodeHttp.createServer((request, response) => {
           let body = "";
           request.setEncoding("utf8");
@@ -170,12 +182,21 @@ const startMockMcpServer = (
             const parsed = JSON.parse(body) as JsonRpcRequest;
             requests.push(parsed);
             authorizations.push(request.headers.authorization ?? "");
+            const sessionId = request.headers["mcp-session-id"];
+            sessionIds.push(typeof sessionId === "string" ? sessionId : undefined);
+            if (parsed.method !== "initialize" && sessionId !== MOCK_SESSION_ID) {
+              response.writeHead(400).end();
+              return;
+            }
             const result = handle(parsed);
             if (result === undefined) {
               response.writeHead(202).end();
               return;
             }
-            response.writeHead(200, { "content-type": "application/json" });
+            response.writeHead(200, {
+              "content-type": "application/json",
+              ...(parsed.method === "initialize" ? { "mcp-session-id": MOCK_SESSION_ID } : {}),
+            });
             response.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result }));
           });
         });
@@ -190,6 +211,7 @@ const startMockMcpServer = (
             port: address.port,
             requests,
             authorizations,
+            sessionIds,
             close: () => new Promise<void>((done) => server.close(() => done())),
           });
         });
@@ -209,6 +231,7 @@ const withMockMcpServer = <A>(
 const makeMcpSessions = () => {
   const issued: Array<string> = [];
   const issuedThreadIds: Array<ThreadId> = [];
+  const issuedProviderInstanceIds: Array<ProviderInstanceId> = [];
   const revoked: Array<string> = [];
   const service: BotT3AppBridgeMcpSessions = {
     issue: (request) =>
@@ -216,6 +239,7 @@ const makeMcpSessions = () => {
         const providerSessionId = `session-${issued.length + 1}`;
         issued.push(providerSessionId);
         issuedThreadIds.push(request.threadId);
+        issuedProviderInstanceIds.push(request.providerInstanceId);
         return {
           config: {
             providerSessionId,
@@ -228,7 +252,7 @@ const makeMcpSessions = () => {
         revoked.push(providerSessionId);
       }),
   };
-  return { service, issued, issuedThreadIds, revoked };
+  return { service, issued, issuedThreadIds, issuedProviderInstanceIds, revoked };
 };
 
 describe("isBotT3ToolAllowed", () => {
@@ -811,6 +835,154 @@ describe("callToolForBot", () => {
       assert.equal(result.status, "unreachable");
       assert.include(result.text, "unavailable in this environment");
     }),
+  );
+
+  itEffect("binds /mcp tokens to the bot's live active thread and providerInstanceId", () =>
+    withMockMcpServer(directHandler, (server) =>
+      Effect.gen(function* () {
+        const sessions = makeMcpSessions();
+        const liveThreadId = ThreadId.make("thread:project:project%3Abot%3Abot-bridge:live-1");
+        const liveProvider = ProviderInstanceId.make("pi");
+        let activeRunId: string | null = "run-live-1";
+        const bridge = makeBotT3AppBridge({
+          registry: registryFor(access("work")),
+          port: server.port,
+          sessions: {
+            getMainConversation: () =>
+              Effect.succeed({
+                activeSessionId: "sess-1",
+                sessions: [{ id: "sess-1", threadId: liveThreadId }],
+              }),
+          },
+          threads: {
+            getShellSnapshot: () => Effect.succeed({ threads: [] }),
+            getThreadShell: (threadId) =>
+              Effect.succeed(
+                threadId === liveThreadId
+                  ? {
+                      id: liveThreadId,
+                      projectId: botProjectId,
+                      archivedAt: null,
+                      deletedAt: null,
+                      activeRunId,
+                      providerInstanceId: liveProvider,
+                    }
+                  : null,
+              ),
+          },
+          mcpSessions: sessions.service,
+        });
+
+        const live = yield* bridge.callToolForBot({
+          botId,
+          toolName: "t3_project_list",
+          arguments: {},
+        });
+        assert.equal(live.status, "ok");
+        assert.deepEqual(sessions.issuedThreadIds, [liveThreadId]);
+        assert.deepEqual(sessions.issuedProviderInstanceIds, [liveProvider]);
+
+        activeRunId = null;
+        const idle = yield* bridge.callToolForBot({
+          botId,
+          toolName: "t3_project_list",
+          arguments: {},
+        });
+        assert.equal(idle.status, "ok");
+        assert.equal(sessions.issuedThreadIds[1], ThreadId.make(`thread:bot-bridge:${botId}`));
+        assert.equal(sessions.issuedProviderInstanceIds[1], ProviderInstanceId.make("bot-t3-code"));
+      }),
+    ),
+  );
+
+  itEffect(
+    "defaults t3_thread_launch projectId/coderModelSelection and auto-tracks workers",
+    () => {
+      const launchHandler = (request: JsonRpcRequest) => {
+        if (request.method === "initialize") return { protocolVersion: "2025-06-18" };
+        if (request.method === "tools/list") {
+          return {
+            tools: [{ name: "t3_thread_launch", description: "Launch thread", inputSchema: {} }],
+          };
+        }
+        if (request.method === "tools/call") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  threadId: "thread:worker-auto-1",
+                  projectId: alphaProjectId,
+                }),
+              },
+            ],
+            structuredContent: {
+              threadId: "thread:worker-auto-1",
+              projectId: alphaProjectId,
+            },
+          };
+        }
+        return undefined;
+      };
+      return withMockMcpServer(launchHandler, (server) =>
+        Effect.gen(function* () {
+          const coderModel = {
+            instanceId: ProviderInstanceId.make("pi"),
+            model: "hpc-deepseek/deepseek-v4.1-flash",
+          };
+          const launchedWorkers: Array<{
+            readonly botId: BotId;
+            readonly workerThreadId: ThreadId;
+            readonly projectId: ProjectId | null;
+            readonly purpose: string;
+          }> = [];
+          const bridge = makeBotT3AppBridge({
+            registry: {
+              getBot: () =>
+                Effect.succeed({
+                  ...botProfile(access("work")),
+                  coderModelSelection: coderModel,
+                }),
+              listProjectBindings: () =>
+                Effect.succeed({
+                  bindings: [{ projectId: alphaProjectId }, { projectId: botProjectId }],
+                }),
+            },
+            port: server.port,
+            mcpSessions: makeMcpSessions().service,
+            onWorkerLaunched: (worker) =>
+              Effect.sync(() => {
+                launchedWorkers.push(worker);
+              }),
+          });
+
+          const result = yield* bridge.callToolForBot({
+            botId,
+            toolName: "t3_thread_launch",
+            arguments: { title: "Fix parser bug", message: "Inspect and fix parser." },
+          });
+          assert.equal(result.status, "ok");
+          const call = server.requests.find((request) => request.method === "tools/call");
+          assert.deepEqual(call?.params, {
+            name: "t3_thread_launch",
+            arguments: {
+              title: "Fix parser bug",
+              message: "Inspect and fix parser.",
+              projectId: alphaProjectId,
+              modelSelection: coderModel,
+            },
+          });
+          assert.deepEqual(launchedWorkers, [
+            {
+              botId,
+              workerThreadId: ThreadId.make("thread:worker-auto-1"),
+              projectId: alphaProjectId,
+              purpose: "Fix parser bug",
+            },
+          ]);
+        }),
+      );
+    },
   );
 });
 

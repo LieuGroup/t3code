@@ -6,6 +6,7 @@ import {
   type BotTrackedWorker,
   type BotTrackedWorkerState,
   type BotTrigger,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { ChevronDownIcon, ChevronRightIcon, LockIcon, PlusIcon, XIcon } from "lucide-react";
 import { useState } from "react";
@@ -78,6 +79,7 @@ export interface BotAutonomyControlsProps {
   readonly disabled?: boolean;
   readonly defaultExpanded?: boolean;
   readonly onUpdatePolicy: (input: BotAutonomyPolicySetInput) => void;
+  readonly onOpenWorkerThread?: (workerThreadId: ThreadId) => void;
 }
 
 export function BotAutonomyControls({
@@ -87,6 +89,7 @@ export function BotAutonomyControls({
   disabled = false,
   defaultExpanded = true,
   onUpdatePolicy,
+  onOpenWorkerThread,
 }: BotAutonomyControlsProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [runsDraft, setRunsDraft] = useState<{
@@ -114,10 +117,10 @@ export function BotAutonomyControls({
     activeLevelOption.label,
     `${policy.maxRunsPerDay}/day`,
     ...(enabledTriggersCount > 0
-      ? [`${enabledTriggersCount === 1 ? "1 trigger" : `${enabledTriggersCount} triggers`}`]
+      ? [enabledTriggersCount === 1 ? "1 trigger" : `${enabledTriggersCount} triggers`]
       : []),
     ...(activeWorkers.length > 0
-      ? [`${activeWorkers.length === 1 ? "1 worker" : `${activeWorkers.length} workers`}`]
+      ? [activeWorkers.length === 1 ? "1 worker" : `${activeWorkers.length} workers`]
       : []),
   ];
 
@@ -421,15 +424,12 @@ export function BotAutonomyControls({
             {visibleWorkers.length === 0 ? (
               <p className="text-xs text-muted-foreground">No active workers.</p>
             ) : (
-              <ul className="flex flex-col gap-1.5" data-slot="bot-autonomy-workers">
+              <ul className="flex flex-col gap-1" data-slot="bot-autonomy-workers">
                 {visibleWorkers.map((worker) => {
                   const badge = WORKER_STATE_BADGES[worker.state];
-                  return (
-                    <li
-                      key={worker.workerThreadId}
-                      className="flex items-start justify-between gap-2 text-xs"
-                    >
-                      <div className="flex min-w-0 flex-1 flex-col">
+                  const body = (
+                    <>
+                      <div className="flex min-w-0 flex-1 flex-col text-left">
                         <span className="truncate text-foreground">{worker.purpose}</span>
                         {worker.lastSummary ? (
                           <span className="truncate text-2xs text-muted-foreground">
@@ -440,6 +440,21 @@ export function BotAutonomyControls({
                       <Badge variant={badge.variant} size="sm">
                         {badge.label}
                       </Badge>
+                    </>
+                  );
+                  return (
+                    <li key={worker.workerThreadId} className="text-xs">
+                      {onOpenWorkerThread !== undefined ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenWorkerThread(worker.workerThreadId)}
+                          className="flex w-full items-start justify-between gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-accent/50"
+                        >
+                          {body}
+                        </button>
+                      ) : (
+                        <div className="flex items-start justify-between gap-2 py-0.5">{body}</div>
+                      )}
                     </li>
                   );
                 })}

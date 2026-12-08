@@ -3,6 +3,8 @@ import {
   BotPlatformError,
   CommandId,
   isProviderAvailable,
+  MessageId,
+  normalizeBotAppAccess,
   ProjectId,
   ProviderInstanceId,
   type BotId,
@@ -15,9 +17,11 @@ import {
 } from "@t3tools/contracts";
 import {
   BotPlatformEventBus,
+  BotWorkerLifecycleRegistry,
   BotWorkspaceContextRegistry,
   makeBotSystemMcpRuntime,
   syncWorkspaceMemoryMirror,
+  type BotWorkerWakeupEvent,
 } from "@t3tools/bot-core/server/BotPlatformShared";
 import * as BotCockpitServiceModule from "@t3tools/bot-core/cockpit/BotCockpitService";
 import * as BotDecisionServiceModule from "@t3tools/bot-core/decisions/BotDecisionService";
@@ -42,6 +46,7 @@ import type * as Stream from "effect/Stream";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as ServerConfig from "../config.ts";
@@ -51,6 +56,31 @@ import {
   type BotT3AppBridge,
 } from "./BotT3AppBridge.ts";
 import { BOT_T3_CODE_SERVICE_KEY, type BotSystemMcpRuntime } from "@t3tools/bot-core/mcp/system";
+
+const WORKER_SUMMARY_MAX_CHARS = 1_500;
+const WORKER_WAKEUP_BATCH_DELAY = "1500 millis";
+
+const compactWorkerSummary = (raw: string): string => {
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (normalized.length <= WORKER_SUMMARY_MAX_CHARS) return normalized;
+  return `${normalized.slice(0, 950)} … ${normalized.slice(-500)}`;
+};
+
+const formatWorkerWakeupPrompt = (events: ReadonlyArray<BotWorkerWakeupEvent>): string => {
+  const lines = events.map((event) => {
+    const summaryPart =
+      event.summary !== null && event.summary.trim().length > 0
+        ? `: ${compactWorkerSummary(event.summary)}`
+        : "";
+    return `- [${event.state}] ${event.purpose} (threadId: ${event.workerThreadId})${summaryPart}`;
+  });
+  return [
+    "[Worker update]",
+    ...lines,
+    "",
+    "Review the result (use t3_thread_read if you need full details), update memory or Cockpit if relevant, and report concisely to the user or continue the next step.",
+  ].join("\n");
+};
 
 const BOT_SESSION_ALLOWED_DRIVERS: ReadonlySet<string> = new Set([
   "claudeAgent",
@@ -395,9 +425,13 @@ export const layer = Layer.effect(
       ProviderInstanceRegistry.ProviderInstanceRegistry,
     );
     const launchThreadOption = yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService);
+    const threadManagementOption = yield* Effect.serviceOption(
+      ThreadManagementService.ThreadManagementService,
+    );
     const threadProjectionsOption = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
     const mcpSessionsOption = yield* Effect.serviceOption(McpSessionRegistry.McpSessionRegistry);
     const workspaceContextRegistryOption = yield* Effect.serviceOption(BotWorkspaceContextRegistry);
+    const workerLifecycleRegistryOption = yield* Effect.serviceOption(BotWorkerLifecycleRegistry);
     const usageLogOption = yield* Effect.serviceOption(BotUsageLogServiceModule.BotUsageLogService);
     const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
     const pathOption = yield* Effect.serviceOption(Path.Path);
@@ -491,6 +525,7 @@ export const layer = Layer.effect(
             threads: {
               getShellSnapshot: () =>
                 threadProjectionsOption.value.getShellSnapshot({ location: "active" }),
+              getThreadShell: (threadId) => threadProjectionsOption.value.getThreadShell(threadId),
               countPendingRequests: (threadId) =>
                 threadProjectionsOption.value
                   .getThreadRecords(threadId, ["runtimeRequests"], {
@@ -504,6 +539,27 @@ export const layer = Layer.effect(
           }
         : {}),
       ...(mcpSessionsOption._tag === "Some" ? { mcpSessions: mcpSessionsOption.value } : {}),
+      onWorkerLaunched: Effect.fn("BotPlatformServer.onWorkerLaunched")(
+        function* ({ botId, workerThreadId, projectId, purpose }) {
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* loops.trackWorkerThread({
+            botId,
+            workerThreadId,
+            ...(projectId === null ? {} : { projectId }),
+            purpose,
+          });
+          yield* publish(events, "loopsChanged");
+          yield* trackUsage({
+            surface: "server",
+            category: "worker",
+            eventType: "worker.tracked",
+            botId,
+            threadId: workerThreadId,
+            occurredAt: now,
+          });
+        },
+        (effect) => effect.pipe(Effect.ignore),
+      ),
     });
 
     if (workspaceContextRegistryOption._tag === "Some") {
@@ -513,6 +569,116 @@ export const layer = Layer.effect(
           Effect.orElseSucceed(() => null),
         ),
       );
+    }
+
+    if (workerLifecycleRegistryOption._tag === "Some") {
+      const pendingWakeupsByBot = new Map<BotId, Array<BotWorkerWakeupEvent>>();
+      const scheduledWakeupBots = new Set<BotId>();
+      const flushBotWakeups = Effect.fn("BotPlatformServer.flushBotWakeups")(
+        function* (botId: BotId) {
+          const batch = pendingWakeupsByBot.get(botId);
+          pendingWakeupsByBot.delete(botId);
+          scheduledWakeupBots.delete(botId);
+          if (batch === undefined || batch.length === 0) return;
+          if (threadManagementOption._tag !== "Some" || threadProjectionsOption._tag !== "Some") {
+            return;
+          }
+          const bot = yield* registry.getBot(botId).pipe(Effect.orElseSucceed(() => null));
+          if (bot === null || bot.deletedAt !== null) return;
+          if (normalizeBotAppAccess(bot.appAccess).level === "off") return;
+          const conversation = yield* sessions
+            .getMainConversation({ botId })
+            .pipe(Effect.orElseSucceed(() => null));
+          const activeSession =
+            conversation === null
+              ? undefined
+              : (conversation.sessions.find((s) => s.id === conversation.activeSessionId) ??
+                conversation.sessions.at(-1));
+          if (activeSession === undefined) return;
+          const shell = yield* threadProjectionsOption.value
+            .getThreadShell(activeSession.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (shell === null || shell.deletedAt !== null || shell.archivedAt !== null) return;
+          const id = yield* random.uuidV4();
+          yield* threadManagementOption.value
+            .sendToThread({
+              projectId: shell.projectId,
+              commandId: CommandId.make(`bot-worker-wakeup:${id}`),
+              threadId: shell.id,
+              messageId: MessageId.make(`bot-worker-wakeup:${id}`),
+              text: formatWorkerWakeupPrompt(batch),
+              attachments: [],
+              mode: "queue",
+              createdBy: "system",
+              creationSource: "server",
+            })
+            .pipe(
+              Effect.tap(() =>
+                trackUsage({
+                  surface: "server",
+                  category: "worker",
+                  eventType: "worker.bot_woken",
+                  botId,
+                  threadId: shell.id,
+                  payload: { count: batch.length },
+                }),
+              ),
+              Effect.ignoreCause({ log: true }),
+            );
+        },
+        (effect) => effect.pipe(Effect.ignoreCause({ log: true })),
+      );
+
+      yield* workerLifecycleRegistryOption.value.register({
+        readWorkerSummary: ({ workerThreadId, state }) => {
+          if (threadProjectionsOption._tag !== "Some") return Effect.succeed(null);
+          return threadProjectionsOption.value
+            .getThreadRecords(workerThreadId, ["messages", "runtimeRequests"])
+            .pipe(
+              Effect.map((records) => {
+                if (state === "waiting_approval") {
+                  const pending = records.runtimeRequests.filter((req) => req.status === "pending");
+                  if (pending.length > 0) {
+                    const kinds = [...new Set(pending.map((req) => req.kind))].join(", ");
+                    return `Waiting for user approval (${pending.length} pending: ${kinds}).`;
+                  }
+                }
+                for (let index = records.messages.length - 1; index >= 0; index -= 1) {
+                  const message = records.messages[index];
+                  if (message?.role === "assistant" && message.text.trim().length > 0) {
+                    return compactWorkerSummary(message.text);
+                  }
+                }
+                return state === "failed"
+                  ? "Worker run failed before producing a final assistant reply."
+                  : null;
+              }),
+              Effect.orElseSucceed(() => null),
+            );
+        },
+        notifyBot: (event) =>
+          Effect.sync(() => {
+            const list = pendingWakeupsByBot.get(event.botId);
+            if (list === undefined) {
+              pendingWakeupsByBot.set(event.botId, [event]);
+            } else {
+              list.push(event);
+            }
+            if (scheduledWakeupBots.has(event.botId)) return false;
+            scheduledWakeupBots.add(event.botId);
+            return true;
+          }).pipe(
+            Effect.flatMap((shouldSchedule) =>
+              shouldSchedule
+                ? Effect.sleep(WORKER_WAKEUP_BATCH_DELAY).pipe(
+                    Effect.andThen(flushBotWakeups(event.botId)),
+                    Effect.forkIn(serverScope),
+                    Effect.asVoid,
+                  )
+                : Effect.void,
+            ),
+          ),
+      });
     }
 
     const userActor = { author: "user" as const, via: "app" as const };

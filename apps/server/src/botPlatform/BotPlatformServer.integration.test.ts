@@ -35,11 +35,14 @@ import * as BotSessionService from "@t3tools/bot-core/sessions/BotSessionService
 import * as BotUsageLogService from "@t3tools/bot-core/telemetry/BotUsageLogService";
 import {
   BotPlatformHooks,
+  BotWorkerLifecycleRegistry,
   buildBotSessionIsolationConfig,
   layerConfig,
   layerEventBus,
   layerHooks,
+  layerWorkerLifecycleRegistry,
   makeBotSystemMcpRuntime,
+  type BotWorkerWakeupEvent,
 } from "@t3tools/bot-core/server/BotPlatformShared";
 import { requiredScopeForRpcMethod } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
@@ -158,8 +161,15 @@ const serverServicesLayer = (rootDir: string) => {
     Layer.provide(domain),
     Layer.provide(platformConfig),
     Layer.provide(layerEventBus),
+    Layer.provide(layerWorkerLifecycleRegistry),
   );
-  const core = Layer.mergeAll(platformConfig, layerEventBus, domain, hooks);
+  const core = Layer.mergeAll(
+    platformConfig,
+    layerEventBus,
+    layerWorkerLifecycleRegistry,
+    domain,
+    hooks,
+  );
   return botPlatformServerLayer.pipe(Layer.provideMerge(core));
 };
 
@@ -167,6 +177,7 @@ type ServerTestServices =
   | TestServices
   | BotPlatformServer
   | BotPlatformHooks
+  | BotWorkerLifecycleRegistry
   | BotMemoryReviewer.BotMemoryReviewer;
 
 const withServerServices = <A, E>(effect: Effect.Effect<A, E, ServerTestServices | Scope.Scope>) =>
@@ -829,6 +840,47 @@ describe("BotPlatform server integration", () => {
         );
         assert.strictEqual(selfTracked?.state, "running");
         assert.strictEqual((yield* registry.getBot(bot.id)).unread, false);
+
+        const lifecycle = yield* BotWorkerLifecycleRegistry;
+        const wakeups: Array<BotWorkerWakeupEvent> = [];
+        yield* lifecycle.register({
+          readWorkerSummary: ({ workerThreadId }) =>
+            Effect.succeed(`Extracted final reply from ${workerThreadId}`),
+          notifyBot: (event) =>
+            Effect.sync(() => {
+              wakeups.push(event);
+            }),
+        });
+        const wakeupWorkerId = ThreadId.make("thread:worker-wakeup-1");
+        yield* loops.trackWorkerThread({
+          botId: bot.id,
+          workerThreadId: wakeupWorkerId,
+          purpose: "run tests and summarize",
+        });
+        yield* hooks.recordWorkerThreadMilestone({
+          threadId: wakeupWorkerId,
+          state: "completed",
+        });
+        const updatedWorker = (yield* loops.listTrackedWorkers({ botId: bot.id })).find(
+          (worker) => worker.workerThreadId === wakeupWorkerId,
+        );
+        assert.strictEqual(
+          updatedWorker?.lastSummary,
+          "Extracted final reply from thread:worker-wakeup-1",
+        );
+        assert.strictEqual(wakeups.length, 1);
+        assert.strictEqual(wakeups[0]?.workerThreadId, wakeupWorkerId);
+        assert.strictEqual(wakeups[0]?.state, "completed");
+        assert.strictEqual(
+          wakeups[0]?.summary,
+          "Extracted final reply from thread:worker-wakeup-1",
+        );
+        const historyHits = yield* sessions.searchHistory({
+          botId: bot.id,
+          query: "Extracted final reply",
+        });
+        assert.strictEqual(historyHits.hits.length, 1);
+        assert.strictEqual(historyHits.hits[0]?.source, "worker");
       }),
     ),
   );

@@ -3,12 +3,12 @@ import * as NodeOS from "node:os";
 
 import {
   normalizeBotAppAccess,
+  ProjectId,
   ProviderInstanceId,
   ThreadId,
   type BotAppAccess,
   type BotId,
   type BotProfile,
-  type ProjectId,
 } from "@t3tools/contracts";
 import { BOT_T3_CODE_SERVICE_KEY } from "@t3tools/bot-core/mcp/system";
 import type {
@@ -23,6 +23,7 @@ import type { McpCapability } from "../mcp/McpInvocationContext.ts";
 
 const MCP_ENDPOINT_PATH = "/mcp";
 const MCP_PROTOCOL_VERSION = "2025-06-18";
+const MCP_SESSION_ID_HEADER = "mcp-session-id";
 const REQUEST_TIMEOUT = "20 seconds";
 const DEFAULT_SEARCH_LIMIT = 30;
 const MAX_PROJECTS = 30;
@@ -208,6 +209,16 @@ export interface BotT3AppBridgeThreadShell {
   readonly updatedAt: DateTime.Utc;
 }
 
+/** Minimal caller-thread shell fields needed to bind `/mcp` calls to the bot's live run. */
+export interface BotT3AppBridgeCallerShell {
+  readonly id: ThreadId;
+  readonly projectId: ProjectId;
+  readonly archivedAt: unknown;
+  readonly deletedAt: unknown;
+  readonly activeRunId: string | null;
+  readonly providerInstanceId: ProviderInstanceId | null;
+}
+
 /** The slice of `ProjectionStoreV2` the bridge reads. */
 export interface BotT3AppBridgeThreads {
   readonly getShellSnapshot: () => Effect.Effect<
@@ -216,13 +227,15 @@ export interface BotT3AppBridgeThreads {
   >;
   /** Exact pending runtime-request count for one thread; falls back to the shell's 0/1 signal. */
   readonly countPendingRequests?: ((threadId: ThreadId) => Effect.Effect<number>) | undefined;
+  /** Looks up the bot's active conversation thread shell so `/mcp` writes pass live-caller checks. */
+  readonly getThreadShell?:
+    | ((threadId: ThreadId) => Effect.Effect<BotT3AppBridgeCallerShell | null, unknown>)
+    | undefined;
 }
 
 /**
- * Retained for wiring compatibility with `BotPlatformServer`; the bridge no longer reads it.
- * Tokens are scoped to a synthetic per-bot bridge thread instead of the live conversation
- * thread so `McpSessionRegistry.revokeThread` on the conversation can never kill an in-flight
- * bridge call.
+ * Resolves the bot's active conversation thread so mutating `/mcp` calls bind to the live run
+ * instead of a synthetic thread id.
  */
 export interface BotT3AppBridgeSessions {
   readonly getMainConversation: (input: { readonly botId: BotId }) => Effect.Effect<
@@ -260,6 +273,14 @@ export interface BotT3AppBridgeOptions {
   readonly threads?: BotT3AppBridgeThreads | undefined;
   readonly sessions?: BotT3AppBridgeSessions | undefined;
   readonly mcpSessions?: BotT3AppBridgeMcpSessions | undefined;
+  readonly onWorkerLaunched?:
+    | ((input: {
+        readonly botId: BotId;
+        readonly workerThreadId: ThreadId;
+        readonly projectId: ProjectId | null;
+        readonly purpose: string;
+      }) => Effect.Effect<void, unknown>)
+    | undefined;
 }
 
 export interface BotT3AppBridge {
@@ -288,7 +309,7 @@ class BotT3AppBridgeRequestError extends Schema.TaggedError<BotT3AppBridgeReques
 }
 
 type McpReply =
-  | { readonly ok: true; readonly result: unknown }
+  | { readonly ok: true; readonly result: unknown; readonly sessionId: string | undefined }
   | { readonly ok: false; readonly detail: string };
 
 interface ListedTool {
@@ -383,14 +404,67 @@ const isSettled = (thread: BotT3AppBridgeThreadShell): boolean =>
 const describeCause = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const extractLaunchedWorker = (
+  mcpResult: unknown,
+  args: unknown,
+): {
+  readonly workerThreadId: ThreadId;
+  readonly projectId: ProjectId | null;
+  readonly purpose: string;
+} | null => {
+  if (!isPlainRecord(mcpResult) || mcpResult.isError === true) return null;
+  let payload: Record<string, unknown> | null = isPlainRecord(mcpResult.structuredContent)
+    ? mcpResult.structuredContent
+    : null;
+  if (payload === null && Array.isArray(mcpResult.content)) {
+    for (const part of mcpResult.content) {
+      if (!isPlainRecord(part) || typeof part.text !== "string") continue;
+      try {
+        const parsed: unknown = JSON.parse(part.text);
+        if (isPlainRecord(parsed) && typeof parsed.threadId === "string") {
+          payload = parsed;
+          break;
+        }
+      } catch {
+        // Ignore non-JSON text chunks.
+      }
+    }
+  }
+  if (payload === null || typeof payload.threadId !== "string") return null;
+  const rawThreadId = payload.threadId.trim();
+  if (rawThreadId.length === 0) return null;
+  const rawProjectId =
+    typeof payload.projectId === "string" && payload.projectId.trim().length > 0
+      ? payload.projectId.trim()
+      : null;
+  if (rawProjectId !== null && rawProjectId.startsWith(BOT_PROJECT_PREFIX)) return null;
+  const argRecord = isPlainRecord(args) ? args : {};
+  const title = typeof argRecord.title === "string" ? argRecord.title.trim() : "";
+  const message = typeof argRecord.message === "string" ? argRecord.message.trim() : "";
+  const purposeSource = title.length > 0 ? title : message;
+  const purpose =
+    purposeSource.length > 0
+      ? purposeSource.replace(/\s+/g, " ").slice(0, 160)
+      : "Delegated worker task";
+  return {
+    workerThreadId: ThreadId.make(rawThreadId),
+    projectId: rawProjectId === null ? null : ProjectId.make(rawProjectId),
+    purpose,
+  };
+};
+
 export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBridge => {
-  const { registry, projects, threads, mcpSessions, port } = options;
+  const { registry, projects, threads, sessions, mcpSessions, onWorkerLaunched, port } = options;
 
   const sendMcpRequest = Effect.fn("BotT3AppBridge.mcpRequest")(function* (input: {
     readonly authorization: string;
     readonly id: string;
     readonly method: string;
     readonly params?: unknown;
+    readonly sessionId?: string | undefined;
   }) {
     const response = yield* Effect.tryPromise({
       try: (signal) =>
@@ -401,6 +475,7 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
             authorization: input.authorization,
             "content-type": "application/json",
             "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+            ...(input.sessionId === undefined ? {} : { "mcp-session-id": input.sessionId }),
           },
           body: JSON.stringify({
             jsonrpc: "2.0",
@@ -433,7 +508,11 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
         detail: typeof error.message === "string" ? error.message : `MCP ${input.method} failed`,
       };
     }
-    return { ok: true as const, result: (message as { readonly result?: unknown }).result };
+    return {
+      ok: true as const,
+      result: (message as { readonly result?: unknown }).result,
+      sessionId: response.headers.get(MCP_SESSION_ID_HEADER) ?? input.sessionId,
+    };
   });
 
   const mcpRequest = (input: {
@@ -441,6 +520,7 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
     readonly id: string;
     readonly method: string;
     readonly params?: unknown;
+    readonly sessionId?: string | undefined;
   }): Effect.Effect<McpReply> =>
     sendMcpRequest(input).pipe(
       Effect.timeout(REQUEST_TIMEOUT),
@@ -449,7 +529,8 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
       ),
     );
 
-  const initializeSession = (authorization: string): Effect.Effect<void> =>
+  /** `/mcp` is sessionful: every request after `initialize` must carry its session id. */
+  const initializeSession = (authorization: string): Effect.Effect<string | undefined> =>
     mcpRequest({
       authorization,
       id: "initialize",
@@ -459,10 +540,18 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
         capabilities: {},
         clientInfo: { name: "t3-code-bot-platform", version: "1" },
       },
-    }).pipe(Effect.asVoid);
+    }).pipe(Effect.map((reply) => (reply.ok ? reply.sessionId : undefined)));
 
-  const listTools = Effect.fn("BotT3AppBridge.listTools")(function* (authorization: string) {
-    const reply = yield* mcpRequest({ authorization, id: "tools", method: "tools/list" });
+  const listTools = Effect.fn("BotT3AppBridge.listTools")(function* (
+    authorization: string,
+    sessionId: string | undefined,
+  ) {
+    const reply = yield* mcpRequest({
+      authorization,
+      sessionId,
+      id: "tools",
+      method: "tools/list",
+    });
     if (!reply.ok) return [];
     const result = reply.result;
     if (typeof result !== "object" || result === null) return [];
@@ -471,19 +560,55 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
     return tools.flatMap(parseListedTool);
   });
 
-  const callTool = (authorization: string, name: string, args: unknown): Effect.Effect<McpReply> =>
+  const callTool = (
+    authorization: string,
+    sessionId: string | undefined,
+    name: string,
+    args: unknown,
+  ): Effect.Effect<McpReply> =>
     mcpRequest({
       authorization,
+      sessionId,
       id: "call",
       method: "tools/call",
       params: { name, arguments: args ?? {} },
     });
 
+  const resolveScopedCaller = Effect.fnUntraced(function* (botId: BotId) {
+    const fallback = {
+      threadId: ThreadId.make(`thread:bot-bridge:${botId}`),
+      providerInstanceId: ProviderInstanceId.make(BOT_BRIDGE_PROVIDER_INSTANCE_ID),
+    };
+    if (sessions === undefined || threads?.getThreadShell === undefined) return fallback;
+    const conversation = yield* sessions
+      .getMainConversation({ botId })
+      .pipe(Effect.orElseSucceed(() => null));
+    const activeSession =
+      conversation === null
+        ? undefined
+        : (conversation.sessions.find((session) => session.id === conversation.activeSessionId) ??
+          conversation.sessions.at(-1));
+    if (activeSession === undefined) return fallback;
+    const shell = yield* threads
+      .getThreadShell(activeSession.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (
+      shell === null ||
+      shell.deletedAt !== null ||
+      shell.archivedAt !== null ||
+      shell.activeRunId === null ||
+      shell.providerInstanceId === null
+    ) {
+      return fallback;
+    }
+    return { threadId: shell.id, providerInstanceId: shell.providerInstanceId };
+  });
+
   /**
    * Runs `use` with a short-lived `/mcp` token scoped to the bot's access, always revoked after.
-   * The token is bound to a dedicated synthetic bridge thread, never the bot's live conversation
-   * thread, so a concurrent `revokeThread` from session prepare/rotation cannot kill the call.
-   * `undefined` means this environment cannot mint one, so the caller reports nothing to the bot.
+   * Binds to the bot's live active thread and provider instance when a run is in flight so
+   * upstream `McpToolAccess` write/dispatch tools pass `loadCaller` and `assertLiveCaller`,
+   * falling back to a synthetic bridge thread for out-of-turn reads.
    */
   const withScopedSession = Effect.fn("BotT3AppBridge.withScopedSession")(
     function* <A>(
@@ -492,10 +617,10 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
       use: (authorization: string) => Effect.Effect<A>,
     ) {
       if (mcpSessions === undefined) return undefined;
-      const threadId = ThreadId.make(`thread:bot-bridge:${botId}`);
+      const caller = yield* resolveScopedCaller(botId);
       const credential = yield* mcpSessions.issue({
-        threadId,
-        providerInstanceId: ProviderInstanceId.make(BOT_BRIDGE_PROVIDER_INSTANCE_ID),
+        threadId: caller.threadId,
+        providerInstanceId: caller.providerInstanceId,
         browserToolsAvailable: access.browser,
         capabilities: capabilitiesForBotAppAccess(access),
       });
@@ -656,11 +781,11 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
     if (access.level === "off") return [];
     const discovered = yield* withScopedSession(bot.id, access, (authorization) =>
       Effect.gen(function* () {
-        yield* initializeSession(authorization);
-        const listed = yield* listTools(authorization);
+        const sessionId = yield* initializeSession(authorization);
+        const listed = yield* listTools(authorization, sessionId);
         const tools: Array<ListedTool> = [...listed];
         if (listed.some((tool) => tool.name === "tool_search")) {
-          const searched = yield* callTool(authorization, "tool_search", {
+          const searched = yield* callTool(authorization, sessionId, "tool_search", {
             query: input.query ?? DEFAULT_SEARCH_QUERY,
           });
           if (searched.ok && typeof searched.result === "object" && searched.result !== null) {
@@ -716,17 +841,36 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
         text: "Tool is not permitted under this bot's T3 Code access policy.",
       };
     }
+    let callArguments: unknown = input.arguments;
+    if (input.toolName === "t3_thread_launch" && isPlainRecord(input.arguments)) {
+      const nextArgs: Record<string, unknown> = { ...input.arguments };
+      if (nextArgs.projectId === undefined && nextArgs.scratch !== true) {
+        const bindings = yield* registry
+          .listProjectBindings({ botId: bot.id })
+          .pipe(Effect.orElseSucceed(() => ({ bindings: [] as const })));
+        const boundCodeProjects = bindings.bindings
+          .map((binding) => binding.projectId)
+          .filter((projectId) => !projectId.startsWith(BOT_PROJECT_PREFIX));
+        if (boundCodeProjects.length === 1) {
+          nextArgs.projectId = boundCodeProjects[0];
+        }
+      }
+      if (nextArgs.modelSelection === undefined && bot.coderModelSelection !== null) {
+        nextArgs.modelSelection = bot.coderModelSelection;
+      }
+      callArguments = nextArgs;
+    }
     const result = yield* withScopedSession(bot.id, access, (authorization) =>
       Effect.gen(function* () {
-        yield* initializeSession(authorization);
-        const listed = yield* listTools(authorization);
+        const sessionId = yield* initializeSession(authorization);
+        const listed = yield* listTools(authorization, sessionId);
         const names = new Set(listed.map((tool) => tool.name));
         const reply = names.has(input.toolName)
-          ? yield* callTool(authorization, input.toolName, input.arguments)
+          ? yield* callTool(authorization, sessionId, input.toolName, callArguments)
           : names.has("tool_call")
-            ? yield* callTool(authorization, "tool_call", {
+            ? yield* callTool(authorization, sessionId, "tool_call", {
                 name: input.toolName,
-                arguments: input.arguments ?? {},
+                arguments: callArguments ?? {},
               })
             : undefined;
         if (reply === undefined) {
@@ -754,6 +898,22 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
         } satisfies BotMcpToolCallResult;
       }),
     );
+    if (
+      result !== undefined &&
+      result.status === "ok" &&
+      input.toolName === "t3_thread_launch" &&
+      onWorkerLaunched !== undefined
+    ) {
+      const launched = extractLaunchedWorker(result.result, callArguments);
+      if (launched !== null) {
+        yield* onWorkerLaunched({
+          botId: bot.id,
+          workerThreadId: launched.workerThreadId,
+          projectId: launched.projectId,
+          purpose: launched.purpose,
+        }).pipe(Effect.ignore);
+      }
+    }
     return (
       result ?? {
         status: "unreachable",

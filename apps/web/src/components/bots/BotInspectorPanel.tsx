@@ -10,7 +10,7 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
 import { LayoutDashboardIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -261,6 +261,7 @@ function BotInspectorAutonomy({
   readonly environmentId: EnvironmentId;
   readonly bot: BotProfile;
 }) {
+  const router = useRouter();
   const [saving, setSaving] = useState(false);
   const policyQuery = useEnvironmentQuery(
     botPlatformEnvironment.autonomyGetPolicy({ environmentId, input: { botId: bot.id } }),
@@ -299,6 +300,12 @@ function BotInspectorAutonomy({
       disabled={!canSetPolicy || saving}
       defaultExpanded={false}
       onUpdatePolicy={(input) => void handleUpdatePolicy(input)}
+      onOpenWorkerThread={(workerThreadId) =>
+        void router.navigate({
+          to: "/$environmentId/$threadId",
+          params: { environmentId, threadId: workerThreadId },
+        })
+      }
     />
   );
 }
