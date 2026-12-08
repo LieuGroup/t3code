@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import {
   BOT_PLATFORM_PUSH_CHANNELS,
   BOT_PLATFORM_WS_METHODS,
+  BOT_PLAYBOOK_MAX_BYTES,
   BotAutonomyPolicy,
   BotCockpitAppSnapshot,
   BotDecision,
@@ -18,6 +19,9 @@ import {
   BotMemoryTier,
   BotMcpConnection,
   BotPlatformRpcSchemas,
+  BotPlaybookDocument,
+  BotPlaybookSlug,
+  BotPlaybookSummary,
   BotProfile,
   BotSignInCard,
   BotStateKey,
@@ -43,6 +47,9 @@ const decodeLoopRun = Schema.decodeExit(BotLoopRun);
 const decodeUsageEvent = Schema.decodeExit(BotUsageEvent);
 const decodeUsageRecordInput = Schema.decodeUnknownExit(BotUsageRecordInput);
 const decodeUsageSummary = Schema.decodeExit(BotUsageSummary);
+const decodePlaybookSlug = Schema.decodeUnknownExit(BotPlaybookSlug);
+const decodePlaybookSummary = Schema.decodeExit(BotPlaybookSummary);
+const decodePlaybookDocument = Schema.decodeExit(BotPlaybookDocument);
 const isBotUsageOutcome = Schema.is(BotUsageOutcome);
 const isBotMemoryKind = Schema.is(BotMemoryKind);
 const isBotMemoryScope = Schema.is(BotMemoryScope);
@@ -162,6 +169,7 @@ describe("bot platform contracts", () => {
       "botPlatform.cockpit.changed",
       "botPlatform.decisions.changed",
       "botPlatform.loops.changed",
+      "botPlatform.playbooks.changed",
     ]);
   });
 
@@ -341,6 +349,40 @@ describe("bot platform contracts", () => {
           byOutcome: [{ key: "ok", count: 3 }],
           avgDurationMs: 42,
           jsonlPath: "/state/bot-usage-events.jsonl",
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("decodes playbook slug, summary, and document contracts", () => {
+    expect(BOT_PLAYBOOK_MAX_BYTES).toBe(64 * 1024);
+    expect(Exit.isSuccess(decodePlaybookSlug("release-checklist_1"))).toBe(true);
+    expect(Exit.isFailure(decodePlaybookSlug("../escape"))).toBe(true);
+    expect(Exit.isFailure(decodePlaybookSlug("UpperCase"))).toBe(true);
+    expect(Exit.isFailure(decodePlaybookSlug("a/b"))).toBe(true);
+    expect(Exit.isFailure(decodePlaybookSlug(""))).toBe(true);
+
+    expect(
+      Exit.isSuccess(
+        decodePlaybookSummary({
+          slug: "release-checklist",
+          title: "Release Checklist",
+          excerpt: "Run tests before tagging.",
+          sizeBytes: 128,
+          updatedAt: now,
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      Exit.isSuccess(
+        decodePlaybookDocument({
+          slug: "release-checklist",
+          title: "Release Checklist",
+          excerpt: "Run tests before tagging.",
+          sizeBytes: 128,
+          updatedAt: now,
+          content: "# Release Checklist\n\nRun tests before tagging.",
         }),
       ),
     ).toBe(true);

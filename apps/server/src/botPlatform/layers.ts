@@ -13,6 +13,7 @@ import * as BotDecisionService from "@t3tools/bot-core/decisions/BotDecisionServ
 import * as BotLoopService from "@t3tools/bot-core/loops/BotLoopService";
 import * as BotMemoryService from "@t3tools/bot-core/memory/BotMemoryService";
 import * as BotMemoryReviewer from "@t3tools/bot-core/memory/BotMemoryReviewer";
+import * as BotPlaybookService from "@t3tools/bot-core/playbooks/BotPlaybookService";
 import * as BotMcpConnectionsService from "@t3tools/bot-core/mcp/connections";
 import * as BotUsageLogService from "@t3tools/bot-core/telemetry/BotUsageLogService";
 import * as BotMcpCredentialStore from "@t3tools/bot-core/mcp/credential-store";
@@ -73,6 +74,7 @@ export const layerBotPlatformCore = Layer.unwrap(
       BotDecisionService.layer,
       BotLoopService.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
       BotMemoryService.layer,
+      BotPlaybookService.layer,
       layerReviewer,
       layerConnections,
       layerUsageLog,

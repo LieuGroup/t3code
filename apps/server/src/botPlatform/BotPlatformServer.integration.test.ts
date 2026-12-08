@@ -21,9 +21,11 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BotMcpConnectionsService from "@t3tools/bot-core/mcp/connections";
@@ -35,6 +37,7 @@ import * as BotDecisionService from "@t3tools/bot-core/decisions/BotDecisionServ
 import * as BotLoopService from "@t3tools/bot-core/loops/BotLoopService";
 import * as BotMemoryReviewer from "@t3tools/bot-core/memory/BotMemoryReviewer";
 import * as BotMemoryService from "@t3tools/bot-core/memory/BotMemoryService";
+import * as BotPlaybookService from "@t3tools/bot-core/playbooks/BotPlaybookService";
 import * as BotRegistryService from "@t3tools/bot-core/registry/BotRegistryService";
 import * as BotSessionService from "@t3tools/bot-core/sessions/BotSessionService";
 import * as BotUsageLogService from "@t3tools/bot-core/telemetry/BotUsageLogService";
@@ -90,6 +93,7 @@ const servicesLayer = (rootDir: string) => {
     BotDecisionService.layer,
     BotLoopService.layer,
     BotMemoryService.layer,
+    BotPlaybookService.layer,
     BotMcpConnectionsService.layer({ redirectUri: "http://127.0.0.1:13773/bot/oauth/callback" }),
     BotUsageLogService.layer,
   ).pipe(Layer.provideMerge(base));
@@ -102,6 +106,7 @@ type TestServices =
   | BotDecisionService.BotDecisionService
   | BotLoopService.BotLoopService
   | BotMemoryService.BotMemoryService
+  | BotPlaybookService.BotPlaybookService
   | BotMcpConnectionsService.BotMcpConnectionsService
   | BotUsageLogService.BotUsageLogService
   | FileSystem.FileSystem;
@@ -158,6 +163,7 @@ const serverServicesLayer = (rootDir: string) => {
     BotDecisionService.layer,
     BotLoopService.layer,
     BotMemoryService.layer,
+    BotPlaybookService.layer,
     reviewer,
     BotMcpConnectionsService.layer({ redirectUri: "http://127.0.0.1:13773/bot/oauth/callback" }),
     BotUsageLogService.layer.pipe(
@@ -304,7 +310,11 @@ describe("BotPlatform server integration", () => {
         assert.strictEqual(listReply.status, 200);
         const tools = (listReply.body as { result: { tools: Array<{ name: string }> } }).result
           .tools;
-        assert.strictEqual(tools.length, 14);
+        assert.strictEqual(tools.length, 15);
+        assert.include(
+          tools.map((tool) => tool.name),
+          "bot_playbook",
+        );
         assert.include(
           tools.map((tool) => tool.name),
           "bot_memory_patch",
@@ -1198,5 +1208,135 @@ describe("BotPlatform server integration", () => {
           assert.strictEqual(hookTrigger.kind, "webhook");
         }).pipe(Effect.provide(fullLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "supports Playbooks RPC CRUD, bot_playbook MCP round-trip, and playbooksChanged push",
+    () =>
+      withServerServices(
+        Effect.gen(function* () {
+          const server = yield* BotPlatformServer;
+          const connections = yield* BotMcpConnectionsService.BotMcpConnectionsService;
+          const bot = (yield* server.botsCreate({ name: "Playbook Bot" })).bot;
+
+          assert.strictEqual(
+            CLIENT_GUARDED_RPC_SCOPES[BOT_PLATFORM_WS_METHODS.playbooksList],
+            AuthOrchestrationReadScope,
+          );
+          assert.strictEqual(
+            CLIENT_GUARDED_RPC_SCOPES[BOT_PLATFORM_WS_METHODS.playbooksRead],
+            AuthOrchestrationReadScope,
+          );
+          assert.strictEqual(
+            CLIENT_GUARDED_RPC_SCOPES[BOT_PLATFORM_WS_METHODS.playbooksSave],
+            AuthOrchestrationOperateScope,
+          );
+          assert.strictEqual(
+            CLIENT_GUARDED_RPC_SCOPES[BOT_PLATFORM_WS_METHODS.playbooksDelete],
+            AuthOrchestrationOperateScope,
+          );
+          assert.strictEqual(
+            requiredScopeForRpcMethod(BOT_PLATFORM_WS_METHODS.playbooksSave),
+            AuthOrchestrationOperateScope,
+          );
+
+          const initial = yield* server.playbooksList({ botId: bot.id });
+          assert.deepStrictEqual(initial.playbooks, []);
+
+          // Subscribe to push events before mutating via RPC and MCP.
+          const eventsFiber = yield* server.subscribe.pipe(
+            Stream.filter((event) => event.type === "playbooksChanged"),
+            Stream.take(3),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+
+          // 1. Save, list, and read via WS RPC.
+          const savedRpc = yield* server.playbooksSave({
+            botId: bot.id,
+            slug: "incident-response",
+            content: "# Incident Response\n\nPage the on-call engineer and open a status update.",
+          });
+          assert.strictEqual(savedRpc.playbook.slug, "incident-response");
+          assert.strictEqual(savedRpc.playbook.title, "Incident Response");
+
+          const listedAfterRpc = yield* server.playbooksList({ botId: bot.id });
+          assert.deepStrictEqual(
+            listedAfterRpc.playbooks.map((item) => item.slug),
+            ["incident-response"],
+          );
+
+          const readRpc = yield* server.playbooksRead({
+            botId: bot.id,
+            slug: "incident-response",
+          });
+          assert.strictEqual(readRpc.playbook.content, savedRpc.playbook.content);
+
+          // 2. Round-trip via /bot/mcp bot_playbook tool.
+          const masterSecret = "p".repeat(64);
+          const token = mintBotMcpToken(masterSecret, bot.id);
+          const callMcp = (id: number, args: Record<string, unknown>) =>
+            handleBotMcpRequest({
+              masterSecret,
+              authorization: `Bearer ${token}`,
+              knownBotIds: [bot.id],
+              body: {
+                jsonrpc: "2.0",
+                id,
+                method: "tools/call",
+                params: { name: "bot_playbook", arguments: args },
+              },
+              runtime: server.botMcpRuntime,
+              connections,
+            });
+
+          const mcpSave = yield* callMcp(1, {
+            action: "save",
+            slug: "weekly-brief",
+            content: "# Weekly Brief\n\nSummarize metrics every Monday morning.",
+          });
+          assert.strictEqual(mcpSave.status, 200);
+          assert.isFalse("error" in (mcpSave.body as Record<string, unknown>));
+
+          const mcpList = yield* callMcp(2, { action: "list" });
+          const listedPayload = (
+            mcpList.body as {
+              result: { structuredContent: { result: { playbooks: Array<{ slug: string }> } } };
+            }
+          ).result.structuredContent.result;
+          assert.deepStrictEqual(
+            listedPayload.playbooks.map((item) => item.slug),
+            ["incident-response", "weekly-brief"],
+          );
+
+          const mcpRead = yield* callMcp(3, { action: "read", slug: "weekly-brief" });
+          const readPayload = (
+            mcpRead.body as {
+              result: {
+                structuredContent: { result: { playbook: { title: string; content: string } } };
+              };
+            }
+          ).result.structuredContent.result;
+          assert.strictEqual(readPayload.playbook.title, "Weekly Brief");
+          assert.include(readPayload.playbook.content, "Monday morning");
+
+          // 3. Delete via WS RPC and verify both playbooksChanged events arrived (save RPC + save MCP + delete RPC).
+          const deleted = yield* server.playbooksDelete({
+            botId: bot.id,
+            slug: "incident-response",
+          });
+          assert.deepStrictEqual(deleted, { deleted: true, slug: "incident-response" });
+
+          const collected = yield* Fiber.join(eventsFiber);
+          assert.strictEqual(collected.length, 3);
+
+          const remaining = yield* server.playbooksList({ botId: bot.id });
+          assert.deepStrictEqual(
+            remaining.playbooks.map((item) => item.slug),
+            ["weekly-brief"],
+          );
+        }),
+      ),
   );
 });

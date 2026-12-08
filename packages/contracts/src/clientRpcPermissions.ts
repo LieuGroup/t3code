@@ -171,6 +171,12 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [BOT_PLATFORM_WS_METHODS.signInFinish]: AuthProvidersManageScope,
   [BOT_PLATFORM_WS_METHODS.signInCancel]: AuthProvidersManageScope,
   [BOT_PLATFORM_WS_METHODS.signInRestart]: AuthProvidersManageScope,
+  // BEGIN LILBOT-HOOK: bot-playbooks-rpc
+  [BOT_PLATFORM_WS_METHODS.playbooksList]: AuthOrchestrationReadScope,
+  [BOT_PLATFORM_WS_METHODS.playbooksRead]: AuthOrchestrationReadScope,
+  [BOT_PLATFORM_WS_METHODS.playbooksSave]: AuthOrchestrationOperateScope,
+  [BOT_PLATFORM_WS_METHODS.playbooksDelete]: AuthOrchestrationOperateScope,
+  // END LILBOT-HOOK
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

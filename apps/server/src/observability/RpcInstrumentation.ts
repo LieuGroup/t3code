@@ -346,6 +346,12 @@ const RPC_AGGREGATES = {
   [BOT_PLATFORM_WS_METHODS.usageRecord]: "botPlatform",
   [BOT_PLATFORM_WS_METHODS.usageList]: "botPlatform",
   [BOT_PLATFORM_WS_METHODS.usageSummary]: "botPlatform",
+  // BEGIN LILBOT-HOOK: bot-playbooks-rpc
+  [BOT_PLATFORM_WS_METHODS.playbooksList]: "botPlatform",
+  [BOT_PLATFORM_WS_METHODS.playbooksRead]: "botPlatform",
+  [BOT_PLATFORM_WS_METHODS.playbooksSave]: "botPlatform",
+  [BOT_PLATFORM_WS_METHODS.playbooksDelete]: "botPlatform",
+  // END LILBOT-HOOK
   [BOT_PLATFORM_WS_METHODS.subscribe]: "botPlatform",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 

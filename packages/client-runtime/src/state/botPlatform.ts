@@ -38,6 +38,7 @@ interface BotPlatformPushRevisions {
   readonly cockpitChanged: number;
   readonly decisionsChanged: number;
   readonly loopsChanged: number;
+  readonly playbooksChanged: number;
 }
 
 const EMPTY_PUSH_REVISIONS: BotPlatformPushRevisions = {
@@ -48,6 +49,7 @@ const EMPTY_PUSH_REVISIONS: BotPlatformPushRevisions = {
   cockpitChanged: 0,
   decisionsChanged: 0,
   loopsChanged: 0,
+  playbooksChanged: 0,
 };
 
 const compareText = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
@@ -328,6 +330,7 @@ export function createBotPlatformEnvironmentAtoms<R, E>(
     cockpitChanged: topicRefreshTrigger(["cockpitChanged"]),
     decisionsChanged: topicRefreshTrigger(["decisionsChanged"]),
     loopsChanged: topicRefreshTrigger(["loopsChanged"]),
+    playbooksChanged: topicRefreshTrigger(["playbooksChanged"]),
     connectionsOrSignInCardChanged: topicRefreshTrigger([
       "connectionsChanged",
       "signInCardChanged",
@@ -461,6 +464,16 @@ export function createBotPlatformEnvironmentAtoms<R, E>(
       "environment-data:bot-platform:usage:summary",
       BOT_PLATFORM_WS_METHODS.usageSummary,
       topicRefreshTrigger([]),
+    ),
+    playbooksList: query(
+      "environment-data:bot-platform:playbooks:list",
+      BOT_PLATFORM_WS_METHODS.playbooksList,
+      refreshTriggers.playbooksChanged,
+    ),
+    playbooksRead: query(
+      "environment-data:bot-platform:playbooks:read",
+      BOT_PLATFORM_WS_METHODS.playbooksRead,
+      refreshTriggers.playbooksChanged,
     ),
 
     botsCreate: command(
@@ -637,6 +650,16 @@ export function createBotPlatformEnvironmentAtoms<R, E>(
       "environment-command:bot-platform:usage:record",
       BOT_PLATFORM_WS_METHODS.usageRecord,
       [],
+    ),
+    playbooksSave: command(
+      "environment-command:bot-platform:playbooks:save",
+      BOT_PLATFORM_WS_METHODS.playbooksSave,
+      ["playbooksChanged"],
+    ),
+    playbooksDelete: command(
+      "environment-command:bot-platform:playbooks:delete",
+      BOT_PLATFORM_WS_METHODS.playbooksDelete,
+      ["playbooksChanged"],
     ),
   };
 }

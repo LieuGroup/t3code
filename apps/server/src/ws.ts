@@ -4755,6 +4755,10 @@ export const layerWsRpc = (
         [BOT_PLATFORM_WS_METHODS.usageRecord]: (input) => botPlatform.usageRecord(input),
         [BOT_PLATFORM_WS_METHODS.usageList]: (input) => botPlatform.usageList(input),
         [BOT_PLATFORM_WS_METHODS.usageSummary]: (input) => botPlatform.usageSummary(input),
+        [BOT_PLATFORM_WS_METHODS.playbooksList]: (input) => botPlatform.playbooksList(input),
+        [BOT_PLATFORM_WS_METHODS.playbooksRead]: (input) => botPlatform.playbooksRead(input),
+        [BOT_PLATFORM_WS_METHODS.playbooksSave]: (input) => botPlatform.playbooksSave(input),
+        [BOT_PLATFORM_WS_METHODS.playbooksDelete]: (input) => botPlatform.playbooksDelete(input),
         [BOT_PLATFORM_WS_METHODS.subscribe]: () => botPlatform.subscribe,
         // END LILBOT-HOOK
         [WS_METHODS.subscribeResourceTelemetry]: (_input) =>

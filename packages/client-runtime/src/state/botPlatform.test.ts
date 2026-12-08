@@ -17,6 +17,9 @@ import {
   type BotMemoryFact,
   type BotMcpConnection,
   type BotPlatformPushEvent,
+  type BotPlaybookDocument,
+  type BotPlaybookSlug,
+  type BotPlaybookSummary,
   type BotProfile,
   type BotSection,
   type BotSignInCard,
@@ -379,6 +382,8 @@ describe("createBotPlatformEnvironmentAtoms", () => {
       [atoms.triggersDelete, BOT_PLATFORM_WS_METHODS.triggersDelete],
       [atoms.triggersRunNow, BOT_PLATFORM_WS_METHODS.triggersRunNow],
       [atoms.usageRecord, BOT_PLATFORM_WS_METHODS.usageRecord],
+      [atoms.playbooksSave, BOT_PLATFORM_WS_METHODS.playbooksSave],
+      [atoms.playbooksDelete, BOT_PLATFORM_WS_METHODS.playbooksDelete],
     ] as const;
     const settingsCommands = [
       [atoms.autonomySetPolicy, BOT_PLATFORM_WS_METHODS.autonomySetPolicy],
@@ -527,6 +532,141 @@ describe("createBotPlatformEnvironmentAtoms", () => {
       );
       expect(afterWrite).toEqual({ facts: [memoryFact], nextCursor: null });
       expect(botsListCalls).toBe(botsListCallsBeforeMemoryWrite);
+    }),
+  );
+
+  it.effect("refreshes playbook queries on playbooksChanged push and local mutations", () =>
+    Effect.gen(function* () {
+      const botId = BotId.make("bot-playbooks");
+      const slug = "release-checklist" as BotPlaybookSlug;
+      const summaryV1: BotPlaybookSummary = {
+        slug,
+        title: "Release Checklist",
+        excerpt: "Run verification first.",
+        sizeBytes: 42,
+        updatedAt: iso,
+      };
+      const docV1: BotPlaybookDocument = {
+        ...summaryV1,
+        content: "# Release Checklist\n\nRun verification first.",
+      };
+      const docV2: BotPlaybookDocument = {
+        ...summaryV1,
+        title: "Release Checklist v2",
+        sizeBytes: 56,
+        content: "# Release Checklist v2\n\nShip canary then ramp to 100%.",
+      };
+
+      let summaries: ReadonlyArray<BotPlaybookSummary> = [];
+      let currentDoc: BotPlaybookDocument = docV1;
+      let botsListCalls = 0;
+      const pushEvents = yield* Queue.unbounded<BotPlatformPushEvent>();
+      const client = {
+        [BOT_PLATFORM_WS_METHODS.botsList]: vi.fn(() =>
+          Effect.sync(() => {
+            botsListCalls += 1;
+            return { bots: [] as ReadonlyArray<BotProfile> };
+          }),
+        ),
+        [BOT_PLATFORM_WS_METHODS.playbooksList]: vi.fn(() =>
+          Effect.sync(() => ({ playbooks: summaries })),
+        ),
+        [BOT_PLATFORM_WS_METHODS.playbooksRead]: vi.fn(() =>
+          Effect.sync(() => ({ playbook: currentDoc })),
+        ),
+        [BOT_PLATFORM_WS_METHODS.playbooksSave]: vi.fn(() => Effect.succeed({ playbook: docV2 })),
+        [BOT_PLATFORM_WS_METHODS.playbooksDelete]: vi.fn(() =>
+          Effect.succeed({ deleted: true, slug }),
+        ),
+        [BOT_PLATFORM_WS_METHODS.subscribe]: vi.fn(() => Stream.fromQueue(pushEvents)),
+      };
+      const supervisor = {
+        target: new BearerConnectionTarget({
+          environmentId: env,
+          label: "Test",
+          connectionId: "test",
+        }),
+        session: yield* SubscriptionRef.make(Option.some({ client } as unknown as RpcSession)),
+        state: yield* SubscriptionRef.make({
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "connected" as const,
+        }),
+      } as EnvironmentSupervisor["Service"];
+      const runtime = Atom.runtime(
+        Layer.succeed(EnvironmentRegistry, {
+          run: (_id: EnvironmentId, effect: Effect.Effect<unknown>) =>
+            Effect.provideService(effect, EnvironmentSupervisor, supervisor),
+          runStream: (_id: EnvironmentId, stream: Stream.Stream<unknown>) =>
+            Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+          followStream: (_id: EnvironmentId, stream: Stream.Stream<unknown>) =>
+            Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+        } as unknown as EnvironmentRegistry["Service"]),
+      );
+
+      const atoms = createBotPlatformEnvironmentAtoms(runtime);
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      registry.mount(sessions(env));
+      registry.set(
+        sessions(env),
+        AsyncResult.success(grant([AuthOrchestrationReadScope, AuthOrchestrationOperateScope])),
+      );
+
+      const botsList = atoms.botsList({ environmentId: env, input: {} });
+      const playbooksList = atoms.playbooksList({ environmentId: env, input: { botId } });
+      const playbooksRead = atoms.playbooksRead({ environmentId: env, input: { botId, slug } });
+      registry.mount(botsList);
+      registry.mount(playbooksList);
+      registry.mount(playbooksRead);
+
+      const listViews = yield* Queue.unbounded<{
+        readonly playbooks: ReadonlyArray<BotPlaybookSummary>;
+      }>();
+      const readViews = yield* Queue.unbounded<{ readonly playbook: BotPlaybookDocument }>();
+      registry.subscribe(playbooksList, (result) => {
+        if (AsyncResult.isSuccess(result) && !result.waiting) {
+          Queue.offerUnsafe(listViews, result.value);
+        }
+      });
+      registry.subscribe(playbooksRead, (result) => {
+        if (AsyncResult.isSuccess(result) && !result.waiting) {
+          Queue.offerUnsafe(readViews, result.value);
+        }
+      });
+
+      expect(yield* Queue.take(listViews)).toEqual({ playbooks: [] });
+      expect(yield* Queue.take(readViews)).toEqual({ playbook: docV1 });
+
+      const botsListCallsBefore = botsListCalls;
+      summaries = [summaryV1];
+      yield* Queue.offer(pushEvents, { type: "playbooksChanged" });
+      const afterPush = yield* Queue.take(listViews).pipe(
+        Effect.repeat({ until: (page) => page.playbooks.length === 1 }),
+      );
+      expect(afterPush).toEqual({ playbooks: [summaryV1] });
+      expect(botsListCalls).toBe(botsListCallsBefore);
+
+      currentDoc = docV2;
+      yield* atoms.playbooksSave.run(registry, {
+        environmentId: env,
+        input: { botId, slug, content: docV2.content },
+      });
+      const afterSave = yield* Queue.take(readViews).pipe(
+        Effect.repeat({ until: (page) => page.playbook.title === "Release Checklist v2" }),
+      );
+      expect(afterSave).toEqual({ playbook: docV2 });
+      expect(botsListCalls).toBe(botsListCallsBefore);
+
+      summaries = [];
+      yield* atoms.playbooksDelete.run(registry, {
+        environmentId: env,
+        input: { botId, slug },
+      });
+      const afterDelete = yield* Queue.take(listViews).pipe(
+        Effect.repeat({ until: (page) => page.playbooks.length === 0 }),
+      );
+      expect(afterDelete).toEqual({ playbooks: [] });
+      expect(botsListCalls).toBe(botsListCallsBefore);
     }),
   );
 });

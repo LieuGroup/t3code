@@ -3033,6 +3033,32 @@ const WsBotPlatformUsageSummaryRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.usageSumma
   error: Schema.Union([BotPlatformError, EnvironmentAuthorizationError]),
 });
 
+// BEGIN LILBOT-HOOK: bot-playbooks-rpc
+const WsBotPlatformPlaybooksListRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.playbooksList, {
+  payload: BotPlatformRpcSchemas.playbooksList.input,
+  success: BotPlatformRpcSchemas.playbooksList.output,
+  error: Schema.Union([BotPlatformError, EnvironmentAuthorizationError]),
+});
+
+const WsBotPlatformPlaybooksReadRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.playbooksRead, {
+  payload: BotPlatformRpcSchemas.playbooksRead.input,
+  success: BotPlatformRpcSchemas.playbooksRead.output,
+  error: Schema.Union([BotPlatformError, EnvironmentAuthorizationError]),
+});
+
+const WsBotPlatformPlaybooksSaveRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.playbooksSave, {
+  payload: BotPlatformRpcSchemas.playbooksSave.input,
+  success: BotPlatformRpcSchemas.playbooksSave.output,
+  error: Schema.Union([BotPlatformError, EnvironmentAuthorizationError]),
+});
+
+const WsBotPlatformPlaybooksDeleteRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.playbooksDelete, {
+  payload: BotPlatformRpcSchemas.playbooksDelete.input,
+  success: BotPlatformRpcSchemas.playbooksDelete.output,
+  error: Schema.Union([BotPlatformError, EnvironmentAuthorizationError]),
+});
+// END LILBOT-HOOK
+
 const WsBotPlatformSubscribeRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.subscribe, {
   payload: BotPlatformRpcSchemas.subscribe.input,
   success: BotPlatformRpcSchemas.subscribe.output,
@@ -3375,5 +3401,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotPlatformUsageRecordRpc,
   WsBotPlatformUsageListRpc,
   WsBotPlatformUsageSummaryRpc,
+  // BEGIN LILBOT-HOOK: bot-playbooks-rpc
+  WsBotPlatformPlaybooksListRpc,
+  WsBotPlatformPlaybooksReadRpc,
+  WsBotPlatformPlaybooksSaveRpc,
+  WsBotPlatformPlaybooksDeleteRpc,
+  // END LILBOT-HOOK
   WsBotPlatformSubscribeRpc,
 ).middleware(RpcScopeAuthorization);

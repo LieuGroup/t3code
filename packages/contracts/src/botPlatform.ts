@@ -1099,6 +1099,7 @@ export const BotUsageCategory = Schema.Literals([
   "decision",
   "autonomy",
   "cockpit",
+  "playbook",
   "loop",
   "worker",
   "ui",
@@ -1195,6 +1196,80 @@ export const BotUsageSummary = Schema.Struct({
 });
 export type BotUsageSummary = typeof BotUsageSummary.Type;
 
+export const BOT_PLAYBOOK_MAX_BYTES = 64 * 1024;
+export const BOT_PLAYBOOK_MAX_FILES = 100;
+export const BOT_PLAYBOOK_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export const BotPlaybookSlug = Schema.String.check(
+  Schema.isMaxLength(64),
+  Schema.isPattern(BOT_PLAYBOOK_SLUG_PATTERN),
+);
+export type BotPlaybookSlug = typeof BotPlaybookSlug.Type;
+
+export const BotPlaybookSummary = Schema.Struct({
+  slug: BotPlaybookSlug,
+  title: TrimmedNonEmptyString,
+  excerpt: Schema.String,
+  sizeBytes: NonNegativeInt,
+  updatedAt: IsoDateTime,
+});
+export type BotPlaybookSummary = typeof BotPlaybookSummary.Type;
+
+export const BotPlaybookDocument = Schema.Struct({
+  slug: BotPlaybookSlug,
+  title: TrimmedNonEmptyString,
+  excerpt: Schema.String,
+  sizeBytes: NonNegativeInt,
+  updatedAt: IsoDateTime,
+  content: Schema.String,
+});
+export type BotPlaybookDocument = typeof BotPlaybookDocument.Type;
+
+export const BotPlaybooksListInput = Schema.Struct({
+  botId: BotId,
+});
+export type BotPlaybooksListInput = typeof BotPlaybooksListInput.Type;
+
+export const BotPlaybooksListResult = Schema.Struct({
+  playbooks: Schema.Array(BotPlaybookSummary),
+});
+export type BotPlaybooksListResult = typeof BotPlaybooksListResult.Type;
+
+export const BotPlaybooksReadInput = Schema.Struct({
+  botId: BotId,
+  slug: BotPlaybookSlug,
+});
+export type BotPlaybooksReadInput = typeof BotPlaybooksReadInput.Type;
+
+export const BotPlaybooksReadResult = Schema.Struct({
+  playbook: BotPlaybookDocument,
+});
+export type BotPlaybooksReadResult = typeof BotPlaybooksReadResult.Type;
+
+export const BotPlaybooksSaveInput = Schema.Struct({
+  botId: BotId,
+  slug: BotPlaybookSlug,
+  content: Schema.String,
+});
+export type BotPlaybooksSaveInput = typeof BotPlaybooksSaveInput.Type;
+
+export const BotPlaybooksSaveResult = Schema.Struct({
+  playbook: BotPlaybookDocument,
+});
+export type BotPlaybooksSaveResult = typeof BotPlaybooksSaveResult.Type;
+
+export const BotPlaybooksDeleteInput = Schema.Struct({
+  botId: BotId,
+  slug: BotPlaybookSlug,
+});
+export type BotPlaybooksDeleteInput = typeof BotPlaybooksDeleteInput.Type;
+
+export const BotPlaybooksDeleteResult = Schema.Struct({
+  deleted: Schema.Boolean,
+  slug: BotPlaybookSlug,
+});
+export type BotPlaybooksDeleteResult = typeof BotPlaybooksDeleteResult.Type;
+
 export class BotPlatformError extends Schema.TaggedError<BotPlatformError>()("BotPlatformError", {
   detail: Schema.String,
 }) {
@@ -1259,6 +1334,10 @@ export const BOT_PLATFORM_WS_METHODS = {
   usageRecord: "botPlatform.usage.record",
   usageList: "botPlatform.usage.list",
   usageSummary: "botPlatform.usage.summary",
+  playbooksList: "botPlatform.playbooks.list",
+  playbooksRead: "botPlatform.playbooks.read",
+  playbooksSave: "botPlatform.playbooks.save",
+  playbooksDelete: "botPlatform.playbooks.delete",
   subscribe: "botPlatform.subscribe",
 } as const;
 export type BotPlatformWsMethod =
@@ -1272,6 +1351,7 @@ export const BOT_PLATFORM_PUSH_CHANNELS = {
   cockpitChanged: "botPlatform.cockpit.changed",
   decisionsChanged: "botPlatform.decisions.changed",
   loopsChanged: "botPlatform.loops.changed",
+  playbooksChanged: "botPlatform.playbooks.changed",
 } as const;
 export type BotPlatformPushChannel =
   (typeof BOT_PLATFORM_PUSH_CHANNELS)[keyof typeof BOT_PLATFORM_PUSH_CHANNELS];
@@ -1284,6 +1364,7 @@ export const BotPlatformPushEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("cockpitChanged") }),
   Schema.Struct({ type: Schema.Literal("decisionsChanged") }),
   Schema.Struct({ type: Schema.Literal("loopsChanged") }),
+  Schema.Struct({ type: Schema.Literal("playbooksChanged") }),
 ]);
 export type BotPlatformPushEvent = typeof BotPlatformPushEvent.Type;
 
@@ -1355,5 +1436,9 @@ export const BotPlatformRpcSchemas = {
   usageRecord: { input: BotUsageRecordInput, output: BotUsageRecordResult },
   usageList: { input: BotUsageListInput, output: BotUsageListResult },
   usageSummary: { input: BotUsageSummaryInput, output: BotUsageSummary },
+  playbooksList: { input: BotPlaybooksListInput, output: BotPlaybooksListResult },
+  playbooksRead: { input: BotPlaybooksReadInput, output: BotPlaybooksReadResult },
+  playbooksSave: { input: BotPlaybooksSaveInput, output: BotPlaybooksSaveResult },
+  playbooksDelete: { input: BotPlaybooksDeleteInput, output: BotPlaybooksDeleteResult },
   subscribe: { input: Schema.Struct({}), output: BotPlatformPushEvent },
 } as const;
