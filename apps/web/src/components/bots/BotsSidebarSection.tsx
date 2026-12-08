@@ -113,7 +113,7 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
               Bots
             </CollapsibleSectionHeader>
           </div>
-          {canCreate ? (
+          {canCreate && !isEmpty ? (
             <Button
               size="icon-xs"
               variant="ghost-muted"

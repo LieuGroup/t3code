@@ -1,5 +1,4 @@
 import type { BotProfile, BotSession, EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -7,7 +6,6 @@ import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useEnvironmentQuery } from "~/state/query";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { useOpenBotConversation } from "./useBotPlatform";
 
@@ -100,8 +98,7 @@ export function BotInspectorSessions({
   const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
-  const [starting, setStarting] = useState(false);
-  const { openThread, startSession } = useOpenBotConversation();
+  const { openThread } = useOpenBotConversation();
   const sessions = useEnvironmentQuery(
     botPlatformEnvironment.sessionsList({
       environmentId,
@@ -118,15 +115,6 @@ export function BotInspectorSessions({
   );
 
   const orderedSessions = sortSessionsForInspector(sessions.data?.sessions ?? []);
-
-  const startNew = async () => {
-    setStarting(true);
-    await startSession(environmentId, bot.id, {
-      botName: bot.name,
-      currentThreadId: threadId,
-    });
-    setStarting(false);
-  };
 
   return (
     <div className="flex flex-col gap-2">
@@ -180,10 +168,6 @@ export function BotInspectorSessions({
           ))}
         </ul>
       )}
-      <Button size="xs" variant="outline" disabled={starting} onClick={() => void startNew()}>
-        <PlusIcon />
-        Start new session
-      </Button>
     </div>
   );
 }
