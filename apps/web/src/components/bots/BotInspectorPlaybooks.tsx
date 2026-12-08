@@ -7,7 +7,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { ArrowLeftIcon, FileTextIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { botPlatformEnvironment } from "~/state/botPlatform";
@@ -17,6 +17,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { BotInspectorSection } from "./BotInspectorSection";
 
 const textEncoder = new TextEncoder();
 
@@ -238,10 +239,23 @@ export function BotInspectorPlaybooks({
     }
   };
 
+  const playbooks = listQuery.data?.playbooks ?? [];
+  const summary =
+    listQuery.data === null
+      ? "Loading…"
+      : playbooks.length === 1
+        ? "1 playbook"
+        : `${playbooks.length} playbooks`;
+  const withSection = (body: ReactNode) => (
+    <BotInspectorSection title={"Playbooks"} summary={summary}>
+      {body}
+    </BotInspectorSection>
+  );
+
   if (mode.kind === "create") {
     const trimmedSlug = newSlug.trim();
     const slugInvalid = trimmedSlug.length > 0 && !BOT_PLAYBOOK_SLUG_PATTERN.test(trimmedSlug);
-    return (
+    return withSection(
       <form
         className="flex flex-col gap-2"
         onSubmit={(event) => {
@@ -309,7 +323,7 @@ export function BotInspectorPlaybooks({
             {inlineError}
           </p>
         ) : null}
-      </form>
+      </form>,
     );
   }
 
@@ -320,7 +334,7 @@ export function BotInspectorPlaybooks({
       activeEditDraft === null &&
       readQuery.isPending &&
       readQuery.error === null;
-    return (
+    return withSection(
       <form
         className="flex flex-col gap-2"
         onSubmit={(event) => {
@@ -431,13 +445,11 @@ export function BotInspectorPlaybooks({
             {inlineError}
           </p>
         ) : null}
-      </form>
+      </form>,
     );
   }
 
-  const playbooks = listQuery.data?.playbooks ?? [];
-
-  return (
+  return withSection(
     <div className="flex flex-col gap-2">
       {listQuery.error !== null ? (
         <p className="text-2xs text-destructive" role="alert">
@@ -508,6 +520,6 @@ export function BotInspectorPlaybooks({
           </Button>
         </div>
       ) : null}
-    </div>
+    </div>,
   );
 }

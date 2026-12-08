@@ -6,13 +6,12 @@ import {
   type BotProfile,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
-import { useState } from "react";
 
 import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
+import { BotInspectorSection } from "./BotInspectorSection";
 
 const LEVEL_OPTIONS: ReadonlyArray<{
   readonly value: BotAppAccessLevel;
@@ -30,7 +29,6 @@ export function BotInspectorAppAccess({
   readonly environmentId: EnvironmentId;
   readonly bot: BotProfile;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const access = normalizeBotAppAccess(bot.appAccess);
   const canUpdateBot = useAtomValue(
     botPlatformEnvironment.botsUpdate.permissionAtom(environmentId),
@@ -59,73 +57,57 @@ export function BotInspectorAppAccess({
         );
 
   return (
-    <div className="flex flex-col gap-2.5">
-      <button
-        type="button"
-        onClick={() => setExpanded((current) => !current)}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        <span className="min-w-0 flex-1 truncate">
-          {extras.length === 0 ? summary : `${summary} · ${extras.join(", ")}`}
-        </span>
-        {expanded ? (
-          <ChevronDownIcon className="size-3.5 shrink-0" />
-        ) : (
-          <ChevronRightIcon className="size-3.5 shrink-0" />
-        )}
-      </button>
+    <BotInspectorSection
+      title={"Permissions"}
+      summary={extras.length === 0 ? summary : `${summary} · ${extras.join(", ")}`}
+    >
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center gap-1">
+          {LEVEL_OPTIONS.map((option) => (
+            <Button
+              key={option.value}
+              size="xs"
+              variant={access.level === option.value ? "secondary" : "outline"}
+              disabled={!canUpdateBot}
+              onClick={() => saveAccess({ ...access, level: option.value })}
+            >
+              {option.label}
+            </Button>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {access.level === "off"
+            ? "Isolated to this bot's own workspace."
+            : access.level === "read"
+              ? "Can inspect your T3 Code projects and active threads."
+              : "Can inspect and drive T3 Code threads, tasks, worktrees, and schedules."}
+        </p>
+      </div>
 
-      {expanded ? (
-        <div className="flex flex-col gap-3 pt-0.5">
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-1">
-              {LEVEL_OPTIONS.map((option) => (
-                <Button
-                  key={option.value}
-                  size="xs"
-                  variant={access.level === option.value ? "secondary" : "outline"}
-                  disabled={!canUpdateBot}
-                  onClick={() => saveAccess({ ...access, level: option.value })}
-                >
-                  {option.label}
-                </Button>
-              ))}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {access.level === "off"
-                ? "Isolated to this bot's own workspace."
-                : access.level === "read"
-                  ? "Can inspect your T3 Code projects and active threads."
-                  : "Can inspect and drive T3 Code threads, tasks, worktrees, and schedules."}
-            </p>
+      {access.level !== "off" ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-foreground">Browser (preview)</span>
+            <Switch
+              size="sm"
+              aria-label={"Allow browser preview access"}
+              checked={access.browser}
+              disabled={!canUpdateBot}
+              onCheckedChange={(browser) => saveAccess({ ...access, browser })}
+            />
           </div>
-
-          {access.level !== "off" ? (
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-foreground">Browser (preview)</span>
-                <Switch
-                  size="sm"
-                  aria-label={"Allow browser preview access"}
-                  checked={access.browser}
-                  disabled={!canUpdateBot}
-                  onCheckedChange={(browser) => saveAccess({ ...access, browser })}
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-foreground">Device</span>
-                <Switch
-                  size="sm"
-                  aria-label={"Allow device access"}
-                  checked={access.device}
-                  disabled={!canUpdateBot}
-                  onCheckedChange={(device) => saveAccess({ ...access, device })}
-                />
-              </div>
-            </div>
-          ) : null}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-foreground">Device</span>
+            <Switch
+              size="sm"
+              aria-label={"Allow device access"}
+              checked={access.device}
+              disabled={!canUpdateBot}
+              onCheckedChange={(device) => saveAccess({ ...access, device })}
+            />
+          </div>
         </div>
       ) : null}
-    </div>
+    </BotInspectorSection>
   );
 }

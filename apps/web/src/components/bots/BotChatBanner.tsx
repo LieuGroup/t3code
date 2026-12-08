@@ -114,6 +114,7 @@ export function BotChatBanner({
         variant={cockpitOpen ? "secondary" : "ghost"}
         className="shrink-0"
         aria-pressed={cockpitOpen}
+        aria-label={cockpitOpen ? "Close cockpit" : "Open cockpit"}
         onClick={() => {
           useRightPanelStore.getState().toggle(threadRef, "bot-cockpit");
           trackUsage(environmentId, {
@@ -126,7 +127,7 @@ export function BotChatBanner({
         }}
       >
         <LayoutDashboardIcon />
-        Cockpit
+        {cockpitOpen ? null : "Cockpit"}
       </Button>
       {pendingCount > 0 ? (
         <Button size="xs" variant="ghost" className="shrink-0" onClick={scrollToInlineApprovals}>

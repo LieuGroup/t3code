@@ -3,6 +3,7 @@ import {
   filterBotMemoryFacts,
   selectLiveBotSignInCards,
 } from "@t3tools/client-runtime/state/bot-platform";
+import { selectPendingBotDecisions } from "@t3tools/client-runtime/state/bot-platform-cockpit";
 import type {
   BotAutonomyPolicySetInput,
   BotProfile,
@@ -14,18 +15,20 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { Link, useRouter } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
+import { useNowMinute } from "~/hooks/useNowMinute";
 import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { toastManager } from "../ui/toast";
-import { BotAutonomyControls } from "./BotAutonomyControls";
+import { BotAutonomyControls, describeAutonomySummary } from "./BotAutonomyControls";
 import { BotDecisionQueue } from "./BotDecisionQueue";
 import { BotInspectorAppAccess } from "./BotInspectorAppAccess";
 import { BotInspectorIdentity } from "./BotInspectorIdentity";
 import { BotInspectorPlaybooks } from "./BotInspectorPlaybooks";
+import { BOT_INSPECTOR_SETTINGS_LINK_CLASS, BotInspectorSection } from "./BotInspectorSection";
 import { BotInspectorSessions } from "./BotInspectorSessions";
 import { BotMemoryAddFact } from "./BotMemoryAddFact";
 import { BotMemoryFactRow } from "./BotMemoryFactRow";
@@ -35,28 +38,6 @@ import { useResolveBotDecision } from "./useResolveBotDecision";
 
 const INSPECTOR_MEMORY_LIMIT = 100;
 const INSPECTOR_DECISIONS_LIMIT = 50;
-
-function InspectorSection({
-  title,
-  settingsLink,
-  children,
-}: {
-  readonly title: string;
-  readonly settingsLink?: ReactNode;
-  readonly children: ReactNode;
-}) {
-  return (
-    <section className="flex flex-col gap-2 border-b border-border px-3 py-3 last:border-b-0">
-      <div className="flex items-center gap-2">
-        <h3 className="min-w-0 flex-1 text-xs font-semibold text-foreground">{title}</h3>
-        {settingsLink}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-const SETTINGS_LINK_CLASS = "text-xs text-muted-foreground hover:text-foreground hover:underline";
 
 function formatBytesCompact(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -136,8 +117,23 @@ function BotInspectorMemory({
   const view = filterBotMemoryFacts(facts.data?.facts ?? [], { state: "active" });
   const budget = facts.data?.budget;
   const reviewStatus = formatReviewSummary(reviewSettings.data);
+  const factCount = view.facts.length;
+  const factLabel = factCount === 1 ? "1 fact" : `${factCount} facts`;
+  const summary = budget !== undefined ? `${factLabel} · ${budget.usagePercent}%` : factLabel;
   return (
-    <>
+    <BotInspectorSection
+      title={"Memory"}
+      summary={summary}
+      settingsLink={
+        <Link
+          to="/settings/memory"
+          search={{ machine: environmentId }}
+          className={BOT_INSPECTOR_SETTINGS_LINK_CLASS}
+        >
+          Manage
+        </Link>
+      }
+    >
       {budget !== undefined ? (
         <div className="flex flex-col gap-1">
           <div className="flex items-center justify-between text-2xs text-muted-foreground">
@@ -178,7 +174,7 @@ function BotInspectorMemory({
       <div className="-mx-3">
         <BotMemoryAddFact environmentId={environmentId} bots={[bot]} defaultBotId={bot.id} />
       </div>
-    </>
+    </BotInspectorSection>
   );
 }
 
@@ -198,22 +194,38 @@ function BotInspectorServices({
     botPlatformEnvironment.signInList({ environmentId, input: { botId: bot.id } }),
   ).data;
   const liveCards = selectLiveBotSignInCards(cards?.cards ?? [], threadId);
-  if (list === null || list.connections.length === 0) {
-    return <p className="text-xs text-muted-foreground">{"No services added yet."}</p>;
-  }
+  const count = list?.connections.length ?? 0;
   return (
-    <ul className="-mx-3 divide-y divide-border">
-      {list.connections.map((connection) => (
-        <BotServiceRow
-          key={connection.id}
-          environmentId={environmentId}
-          connection={connection}
-          switches={list.switches}
-          bots={[bot]}
-          liveCard={liveCards.find((card) => card.connectionId === connection.id) ?? null}
-        />
-      ))}
-    </ul>
+    <BotInspectorSection
+      title={"Services"}
+      summary={count === 0 ? "None connected" : `${count} connected`}
+      settingsLink={
+        <Link
+          to="/settings/bot-services"
+          search={{ machine: environmentId }}
+          className={BOT_INSPECTOR_SETTINGS_LINK_CLASS}
+        >
+          Manage
+        </Link>
+      }
+    >
+      {list === null || list.connections.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{"No services added yet."}</p>
+      ) : (
+        <ul className="-mx-3 divide-y divide-border">
+          {list.connections.map((connection) => (
+            <BotServiceRow
+              key={connection.id}
+              environmentId={environmentId}
+              connection={connection}
+              switches={list.switches}
+              bots={[bot]}
+              liveCard={liveCards.find((card) => card.connectionId === connection.id) ?? null}
+            />
+          ))}
+        </ul>
+      )}
+    </BotInspectorSection>
   );
 }
 
@@ -236,6 +248,9 @@ function BotInspectorDecisions({
     botPlatformEnvironment.autonomyGetPolicy({ environmentId, input: { botId: bot.id } }),
   );
   const decisions = decisionsQuery.data?.decisions ?? [];
+  const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
+  const pendingCount = selectPendingBotDecisions(decisions, nowMs).length;
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const { busyDecisionId, resolve } = useResolveBotDecision({
     environmentId,
     botId: bot.id,
@@ -245,15 +260,22 @@ function BotInspectorDecisions({
   });
 
   return (
-    <BotDecisionQueue
-      decisions={decisions}
-      onResolve={(input) => void resolve(input)}
-      busyDecisionId={busyDecisionId}
-      showEmptyState
-      {...(policyQuery.data !== null
-        ? { protectedDomains: policyQuery.data.policy.protectedDomains }
-        : {})}
-    />
+    <BotInspectorSection
+      title={"Approvals"}
+      summary={pendingCount > 0 ? `${pendingCount} waiting` : "None waiting"}
+      open={userOpen ?? pendingCount > 0}
+      onOpenChange={setUserOpen}
+    >
+      <BotDecisionQueue
+        decisions={decisions}
+        onResolve={(input) => void resolve(input)}
+        busyDecisionId={busyDecisionId}
+        showEmptyState
+        {...(policyQuery.data !== null
+          ? { protectedDomains: policyQuery.data.policy.protectedDomains }
+          : {})}
+      />
+    </BotInspectorSection>
   );
 }
 
@@ -399,40 +421,52 @@ function BotInspectorAutonomy({
     }
   };
 
-  if (policyQuery.data === null) {
-    return (
-      <p className="text-xs text-muted-foreground">
-        {policyQuery.isPending ? "Loading autonomy policy…" : "Autonomy policy unavailable."}
-      </p>
-    );
-  }
+  const summary =
+    policyQuery.data === null
+      ? policyQuery.isPending
+        ? "Loading…"
+        : "Unavailable"
+      : describeAutonomySummary({
+          policy: policyQuery.data.policy,
+          triggers: triggersQuery.data?.triggers ?? [],
+          workers: workersQuery.data?.workers ?? [],
+        });
 
   return (
-    <BotAutonomyControls
-      policy={policyQuery.data.policy}
-      triggers={triggersQuery.data?.triggers ?? []}
-      workers={workersQuery.data?.workers ?? []}
-      loopRuns={loopRunsQuery.data?.runs ?? []}
-      busyTriggerId={busyTriggerId}
-      disabled={!canSetPolicy || saving}
-      defaultExpanded={false}
-      onUpdatePolicy={(input) => void handleUpdatePolicy(input)}
-      {...(canCreateTrigger ? { onCreateTrigger: handleCreateTrigger } : {})}
-      {...(canDeleteTrigger
-        ? { onDeleteTrigger: (trigger) => void handleDeleteTrigger(trigger) }
-        : {})}
-      {...(canUpdateTrigger ? { onRotateWebhookKey: handleRotateWebhookKey } : {})}
-      {...(canRunTrigger ? { onRunTrigger: (triggerId) => void handleRunTrigger(triggerId) } : {})}
-      {...(canUpdateTrigger
-        ? { onToggleTrigger: (trigger) => void handleToggleTrigger(trigger) }
-        : {})}
-      onOpenWorkerThread={(workerThreadId) =>
-        void router.navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId, threadId: workerThreadId },
-        })
-      }
-    />
+    <BotInspectorSection title={"Autonomy & loops"} summary={summary}>
+      {policyQuery.data === null ? (
+        <p className="text-xs text-muted-foreground">
+          {policyQuery.isPending ? "Loading autonomy policy…" : "Autonomy policy unavailable."}
+        </p>
+      ) : (
+        <BotAutonomyControls
+          policy={policyQuery.data.policy}
+          triggers={triggersQuery.data?.triggers ?? []}
+          workers={workersQuery.data?.workers ?? []}
+          loopRuns={loopRunsQuery.data?.runs ?? []}
+          busyTriggerId={busyTriggerId}
+          disabled={!canSetPolicy || saving}
+          onUpdatePolicy={(input) => void handleUpdatePolicy(input)}
+          {...(canCreateTrigger ? { onCreateTrigger: handleCreateTrigger } : {})}
+          {...(canDeleteTrigger
+            ? { onDeleteTrigger: (trigger) => void handleDeleteTrigger(trigger) }
+            : {})}
+          {...(canUpdateTrigger ? { onRotateWebhookKey: handleRotateWebhookKey } : {})}
+          {...(canRunTrigger
+            ? { onRunTrigger: (triggerId) => void handleRunTrigger(triggerId) }
+            : {})}
+          {...(canUpdateTrigger
+            ? { onToggleTrigger: (trigger) => void handleToggleTrigger(trigger) }
+            : {})}
+          onOpenWorkerThread={(workerThreadId) =>
+            void router.navigate({
+              to: "/$environmentId/$threadId",
+              params: { environmentId, threadId: workerThreadId },
+            })
+          }
+        />
+      )}
+    </BotInspectorSection>
   );
 }
 
@@ -447,51 +481,22 @@ export function BotInspectorPanel({ threadRef }: { readonly threadRef: ScopedThr
   const { bot } = match;
   const activeThreadId =
     match.mainSessions.find((candidate) => candidate.endedAt === null)?.threadId ?? threadId;
-  const settingsSearch = { machine: environmentId };
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto" data-slot="bot-inspector">
-      <InspectorSection title={"Bot"}>
+      <BotInspectorSection title={"Bot"} alwaysOpen>
         <BotInspectorIdentity environmentId={environmentId} bot={bot} />
-      </InspectorSection>
-      <InspectorSection title={"Approvals"}>
-        <BotInspectorDecisions
-          environmentId={environmentId}
-          bot={bot}
-          targetThreadId={activeThreadId}
-        />
-      </InspectorSection>
-      <InspectorSection title={"Autonomy & loops"}>
-        <BotInspectorAutonomy environmentId={environmentId} bot={bot} />
-      </InspectorSection>
-      <InspectorSection
-        title={"Memory"}
-        settingsLink={
-          <Link to="/settings/memory" search={settingsSearch} className={SETTINGS_LINK_CLASS}>
-            Manage
-          </Link>
-        }
-      >
-        <BotInspectorMemory environmentId={environmentId} bot={bot} />
-      </InspectorSection>
-      <InspectorSection title={"Playbooks"}>
-        <BotInspectorPlaybooks key={bot.id} environmentId={environmentId} bot={bot} />
-      </InspectorSection>
-      <InspectorSection
-        title={"Services"}
-        settingsLink={
-          <Link to="/settings/bot-services" search={settingsSearch} className={SETTINGS_LINK_CLASS}>
-            Manage
-          </Link>
-        }
-      >
-        <BotInspectorServices environmentId={environmentId} bot={bot} threadId={threadId} />
-      </InspectorSection>
-      <InspectorSection title={"Sessions & history"}>
-        <BotInspectorSessions environmentId={environmentId} bot={bot} threadId={threadId} />
-      </InspectorSection>
-      <InspectorSection title={"Permissions"}>
-        <BotInspectorAppAccess environmentId={environmentId} bot={bot} />
-      </InspectorSection>
+      </BotInspectorSection>
+      <BotInspectorDecisions
+        environmentId={environmentId}
+        bot={bot}
+        targetThreadId={activeThreadId}
+      />
+      <BotInspectorAutonomy environmentId={environmentId} bot={bot} />
+      <BotInspectorMemory environmentId={environmentId} bot={bot} />
+      <BotInspectorPlaybooks key={bot.id} environmentId={environmentId} bot={bot} />
+      <BotInspectorServices environmentId={environmentId} bot={bot} threadId={threadId} />
+      <BotInspectorSessions environmentId={environmentId} bot={bot} threadId={threadId} />
+      <BotInspectorAppAccess environmentId={environmentId} bot={bot} />
     </div>
   );
 }
