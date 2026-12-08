@@ -702,6 +702,22 @@ export function BotAutonomyControls({
                               {`$ ${trigger.preflightCommand}`}
                             </code>
                           ) : null}
+                          {trigger.pausedReason !== null ? (
+                            <span className="flex flex-col items-start gap-0.5">
+                              <Badge variant="error" size="sm">
+                                {`Auto-paused · ${trigger.consecutiveFailures} failures`}
+                              </Badge>
+                              <span className="text-2xs break-words text-destructive-foreground">
+                                {trigger.pausedReason}
+                              </span>
+                            </span>
+                          ) : trigger.enabled && trigger.consecutiveFailures > 0 ? (
+                            <Badge variant="warning" size="sm">
+                              {trigger.consecutiveFailures === 1
+                                ? "1 consecutive failure"
+                                : `${trigger.consecutiveFailures} consecutive failures`}
+                            </Badge>
+                          ) : null}
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
                           {trigger.kind === "webhook" && onRotateWebhookKey !== undefined ? (

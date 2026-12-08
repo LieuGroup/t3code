@@ -59,6 +59,7 @@ import type * as Stream from "effect/Stream";
 
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as AgentAwarenessRelayModule from "../relay/AgentAwarenessRelay.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -77,6 +78,12 @@ import {
   type BotT3AppBridge,
 } from "./BotT3AppBridge.ts";
 import { BOT_T3_CODE_SERVICE_KEY, type BotSystemMcpRuntime } from "@t3tools/bot-core/mcp/system";
+import {
+  clearPendingBotDecisions,
+  removePendingBotDecision,
+  syncPendingBotDecisions,
+  upsertPendingBotDecision,
+} from "./BotDecisionAwareness.ts";
 
 const WORKER_SUMMARY_MAX_CHARS = 1_500;
 const WORKER_WAKEUP_BATCH_DELAY = "1500 millis";
@@ -119,6 +126,14 @@ const formatRoutineEscalationPrompt = (input: {
     "Report this concisely to the user in the main conversation and suggest or start any follow-up if needed.",
   ].join("\n");
 };
+
+const formatLoopCircuitBreakerPrompt = (trigger: BotTrigger): string =>
+  [
+    `[Loop circuit breaker: ${trigger.name}]`,
+    `This trigger was auto-paused after ${trigger.consecutiveFailures} consecutive failures.`,
+    trigger.pausedReason ?? "No failure summary was recorded.",
+    "Fix the underlying issue, then re-enable the trigger in Bot Inspector.",
+  ].join("\n");
 
 const formatDecisionResolvedPrompt = (input: {
   readonly decision: BotDecision;
@@ -521,6 +536,9 @@ export const layer = Layer.effect(
     const workspaceContextRegistryOption = yield* Effect.serviceOption(BotWorkspaceContextRegistry);
     const workerLifecycleRegistryOption = yield* Effect.serviceOption(BotWorkerLifecycleRegistry);
     const usageLogOption = yield* Effect.serviceOption(BotUsageLogServiceModule.BotUsageLogService);
+    const awarenessRelayOption = yield* Effect.serviceOption(
+      AgentAwarenessRelayModule.AgentAwarenessRelay,
+    );
     const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
     const pathOption = yield* Effect.serviceOption(Path.Path);
     const fileSystem = fileSystemOption._tag === "Some" ? fileSystemOption.value : undefined;
@@ -610,6 +628,87 @@ export const layer = Layer.effect(
       return yield* resolveLiveThreadShell(activeSession.threadId);
     });
 
+    const resolveActiveMainThreadId = Effect.fn("BotPlatformServer.resolveActiveMainThreadId")(
+      function* (botId: BotId) {
+        const conversation = yield* sessions
+          .getMainConversation({ botId })
+          .pipe(Effect.orElseSucceed(() => null));
+        const activeSession =
+          conversation === null
+            ? undefined
+            : (conversation.sessions.find(
+                (session) => session.id === conversation.activeSessionId,
+              ) ?? conversation.sessions.at(-1));
+        return activeSession?.threadId ?? null;
+      },
+    );
+
+    const publishDecisionAwarenessThreads = (threadIds: ReadonlyArray<ThreadId>) => {
+      const uniqueThreadIds = [...new Set(threadIds)];
+      return awarenessRelayOption._tag === "Some" && uniqueThreadIds.length > 0
+        ? Effect.forEach(uniqueThreadIds, awarenessRelayOption.value.publishThread, {
+            discard: true,
+          }).pipe(Effect.ignore)
+        : Effect.void;
+    };
+
+    const registerDecisionAwareness = Effect.fn("BotPlatformServer.registerDecisionAwareness")(
+      function* (input: {
+        readonly botId: BotId;
+        readonly decisionId: string;
+        readonly threadId: ThreadId | null;
+        readonly createdAt: string;
+      }) {
+        const threadId = input.threadId ?? (yield* resolveActiveMainThreadId(input.botId));
+        if (threadId === null) return;
+        yield* publishDecisionAwarenessThreads(
+          upsertPendingBotDecision({
+            decisionId: input.decisionId,
+            botId: input.botId,
+            threadId,
+            createdAt: input.createdAt,
+          }),
+        );
+      },
+      (effect) => effect.pipe(Effect.ignore),
+    );
+
+    const removeDecisionAwareness = Effect.fn("BotPlatformServer.removeDecisionAwareness")(
+      function* (decisionId: string) {
+        yield* publishDecisionAwarenessThreads(removePendingBotDecision(decisionId));
+      },
+      (effect) => effect.pipe(Effect.ignore),
+    );
+
+    const reconcileDecisionAwareness: Effect.Effect<void> = Effect.gen(function* () {
+      const pending = yield* decisions
+        .listDecisions({ state: "pending", limit: 200 })
+        .pipe(Effect.orElseSucceed(() => ({ decisions: [] as ReadonlyArray<BotDecision> })));
+      const entries = yield* Effect.forEach(pending.decisions, (decision) =>
+        Effect.map(resolveActiveMainThreadId(decision.botId), (fallbackThreadId) => {
+          const threadId = decision.threadId ?? fallbackThreadId;
+          return threadId === null
+            ? null
+            : {
+                decisionId: decision.id,
+                botId: decision.botId,
+                threadId,
+                createdAt: decision.createdAt,
+              };
+        }),
+      );
+      yield* publishDecisionAwarenessThreads(
+        syncPendingBotDecisions(
+          entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null),
+        ),
+      );
+    }).pipe(Effect.ignore);
+
+    yield* reconcileDecisionAwareness;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => clearPendingBotDecisions()).pipe(Effect.asVoid),
+    );
+
     const queueSystemMessageToThread = Effect.fn("BotPlatformServer.queueSystemMessageToThread")(
       function* (input: {
         readonly projectId: ProjectId;
@@ -659,6 +758,14 @@ export const layer = Layer.effect(
           requestId: RuntimeRequestId.make(`bot-decision:${event.decisionId}`),
           kind: "approval",
         });
+      },
+      (effect) => effect.pipe(Effect.ignore),
+    );
+
+    const handleDecisionPending = Effect.fn("BotPlatformServer.handleDecisionPending")(
+      function* (event: BotDecisionPendingEvent) {
+        yield* registerDecisionAwareness(event);
+        yield* publishDecisionPendingMilestone(event);
       },
       (effect) => effect.pipe(Effect.ignore),
     );
@@ -839,6 +946,58 @@ export const layer = Layer.effect(
       },
     );
 
+    const escalateCircuitBreakerPause = Effect.fn("BotPlatformServer.escalateCircuitBreakerPause")(
+      function* (input: { readonly botId: BotId; readonly trigger: BotTrigger }) {
+        yield* registry.setUnread({ botId: input.botId, unread: true }).pipe(Effect.ignore);
+        yield* publish(events, "loopsChanged");
+        yield* publish(events, "botsChanged");
+        yield* trackUsage({
+          surface: "server",
+          category: "loop",
+          eventType: "loop.circuit_breaker_paused",
+          botId: input.botId,
+          outcome: "error",
+          payload: {
+            triggerId: input.trigger.id,
+            triggerName: input.trigger.name,
+            consecutiveFailures: input.trigger.consecutiveFailures,
+          },
+        });
+        const mainShell = yield* resolveActiveMainThreadShell(input.botId);
+        if (mainShell !== null) {
+          yield* queueSystemMessageToThread({
+            projectId: mainShell.projectId,
+            threadId: mainShell.id,
+            commandPrefix: "bot-loop-circuit-breaker",
+            text: formatLoopCircuitBreakerPrompt(input.trigger),
+          });
+        }
+      },
+      (effect) => effect.pipe(Effect.ignoreCause({ log: true })),
+    );
+
+    const finishLoopRunWithEscalation = Effect.fn("BotPlatformServer.finishLoopRunWithEscalation")(
+      function* (input: {
+        readonly botId: BotId;
+        readonly fallbackRun: BotLoopRun;
+        readonly finish: Parameters<
+          BotLoopServiceModule.BotLoopService["Service"]["finishLoopRunWithCircuitBreaker"]
+        >[0];
+      }) {
+        const finished = yield* loops
+          .finishLoopRunWithCircuitBreaker(input.finish)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (finished === null) return input.fallbackRun;
+        if (finished.autoPausedTrigger !== null) {
+          yield* escalateCircuitBreakerPause({
+            botId: input.botId,
+            trigger: finished.autoPausedTrigger,
+          });
+        }
+        return finished.run;
+      },
+    );
+
     const executeClaimedLoopRun = Effect.fn("BotPlatformServer.executeClaimedLoopRun")(
       function* (input: {
         readonly botId: BotId;
@@ -897,15 +1056,17 @@ export const layer = Layer.effect(
             return finished;
           }
           if (preflight.status === "failed") {
-            const finished = yield* loops
-              .finishLoopRun({
+            const finished = yield* finishLoopRunWithEscalation({
+              botId: bot.id,
+              fallbackRun: input.run,
+              finish: {
                 runId: input.run.id,
                 status: "failed",
                 summary: preflight.detail,
                 notifiedUser: true,
                 finishedAt: DateTime.formatIso(yield* DateTime.now),
-              })
-              .pipe(Effect.orElseSucceed(() => input.run));
+              },
+            });
             yield* registry.setUnread({ botId: bot.id, unread: true }).pipe(Effect.ignore);
             yield* publish(events, "loopsChanged");
             yield* publish(events, "botsChanged");
@@ -936,15 +1097,17 @@ export const layer = Layer.effect(
                     : String(routineSessionResult.failure)
                 }`
               : "Routine side session launcher is unavailable.";
-          const finished = yield* loops
-            .finishLoopRun({
+          const finished = yield* finishLoopRunWithEscalation({
+            botId: bot.id,
+            fallbackRun: input.run,
+            finish: {
               runId: input.run.id,
               status: "failed",
               summary: detail,
               notifiedUser: true,
               finishedAt: DateTime.formatIso(yield* DateTime.now),
-            })
-            .pipe(Effect.orElseSucceed(() => input.run));
+            },
+          });
           yield* registry.setUnread({ botId: bot.id, unread: true }).pipe(Effect.ignore);
           yield* publish(events, "loopsChanged");
           yield* publish(events, "botsChanged");
@@ -971,15 +1134,17 @@ export const layer = Layer.effect(
           text: routinePrompt,
         });
         if (!queued) {
-          const finished = yield* loops
-            .finishLoopRun({
+          const finished = yield* finishLoopRunWithEscalation({
+            botId: bot.id,
+            fallbackRun: boundRun,
+            finish: {
               runId: input.run.id,
               status: "failed",
               summary: "Could not enqueue routine turn onto side session.",
               notifiedUser: true,
               finishedAt: DateTime.formatIso(yield* DateTime.now),
-            })
-            .pipe(Effect.orElseSucceed(() => boundRun));
+            },
+          });
           yield* registry.setUnread({ botId: bot.id, unread: true }).pipe(Effect.ignore);
           yield* publish(events, "loopsChanged");
           yield* publish(events, "botsChanged");
@@ -1007,7 +1172,10 @@ export const layer = Layer.effect(
       const expired = yield* connections.expireStaleCards(at);
       if (expired > 0) yield* publish(events, "signInCardChanged");
       const expiredDecisions = yield* decisions.expireStaleDecisions(at);
-      if (expiredDecisions > 0) yield* publish(events, "decisionsChanged");
+      if (expiredDecisions > 0) {
+        yield* publish(events, "decisionsChanged");
+        yield* reconcileDecisionAwareness;
+      }
       yield* archiveExpiredRoutineSessions(at);
       const botList = yield* registry.listBots();
       const maxRunsPerDayByBot = new Map<string, number>();
@@ -1267,15 +1435,17 @@ export const layer = Layer.effect(
               event.state === "cancelled"
                 ? "Routine run was cancelled."
                 : "Routine run failed before producing a reply.";
-            yield* loops
-              .finishLoopRun({
+            yield* finishLoopRunWithEscalation({
+              botId: event.botId,
+              fallbackRun: activeRun,
+              finish: {
                 runId: activeRun.id,
                 status: "failed",
                 summary,
                 notifiedUser: true,
                 finishedAt: event.occurredAt,
-              })
-              .pipe(Effect.ignore);
+              },
+            });
             yield* registry.setUnread({ botId: event.botId, unread: true }).pipe(Effect.ignore);
             yield* publish(events, "loopsChanged");
             yield* publish(events, "botsChanged");
@@ -1298,7 +1468,7 @@ export const layer = Layer.effect(
           },
           (effect) => effect.pipe(Effect.ignoreCause({ log: true })),
         ),
-        onDecisionPending: (event) => publishDecisionPendingMilestone(event),
+        onDecisionPending: (event) => handleDecisionPending(event),
       });
     }
 
@@ -1751,7 +1921,10 @@ export const layer = Layer.effect(
             const expired = yield* decisions.expireStaleDecisions(
               DateTime.formatIso(yield* DateTime.now),
             );
-            if (expired > 0) yield* decisionsChanged;
+            if (expired > 0) {
+              yield* decisionsChanged;
+              yield* reconcileDecisionAwareness;
+            }
             return yield* decisions.listDecisions(input);
           }),
         ),
@@ -1759,6 +1932,7 @@ export const layer = Layer.effect(
         mapRpcError(
           Effect.gen(function* () {
             const result = yield* decisions.resolveDecision(input);
+            yield* removeDecisionAwareness(result.decision.id);
             yield* decisionsChanged;
             yield* botsChanged;
             yield* trackUsage({
@@ -2060,7 +2234,7 @@ export const layer = Layer.effect(
         loops,
         events,
         workContext: t3AppBridge.workContext,
-        onDecisionPending: publishDecisionPendingMilestone,
+        onDecisionPending: handleDecisionPending,
         generateWebhookKey: () => random.uuidV4(),
         ...(usageLogOption._tag === "Some" ? { usageLog: usageLogOption.value } : {}),
         ...(fileSystem === undefined ? {} : { fileSystem }),

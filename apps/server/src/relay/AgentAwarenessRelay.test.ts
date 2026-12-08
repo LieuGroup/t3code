@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
+  BotId,
   EnvironmentId,
   EventId,
   NodeId,
@@ -38,6 +39,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
+import {
+  clearPendingBotDecisions,
+  removePendingBotDecision,
+  upsertPendingBotDecision,
+} from "../botPlatform/BotDecisionAwareness.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
 const SECOND_THREAD_ID = ThreadId.make("relay-thread-2");
@@ -156,6 +162,28 @@ describe("startup agent activity", () => {
       ],
     });
     assert.deepStrictEqual(ids, [THREAD_ID, newCompleted, newFailed]);
+  });
+
+  it("includes threads with pending bot decisions in catch-up work", () => {
+    clearPendingBotDecisions();
+    const decisionThreadId = ThreadId.make("bot-decision-thread");
+    upsertPendingBotDecision({
+      decisionId: "decision-catch-up",
+      botId: BotId.make("bot-catch-up"),
+      threadId: decisionThreadId,
+      createdAt: NOW,
+    });
+    try {
+      const ids = AgentAwarenessRelay.resolveAgentAwarenessRelayActiveThreadIds({
+        environmentId: EnvironmentId.make("relay-env"),
+        startedAt: DateTime.toEpochMillis(DateTime.makeUnsafe(NOW)),
+        projects: [{ id: PROJECT_ID, title: "Project" }],
+        threads: [],
+      });
+      assert.deepStrictEqual(ids, [decisionThreadId]);
+    } finally {
+      clearPendingBotDecisions();
+    }
   });
 });
 
@@ -337,6 +365,37 @@ const makeTestRelay = Effect.fnUntraced(function* (
 });
 
 describe("AgentAwarenessRelay", () => {
+  it.effect("keeps a pending bot decision visible through turn completion until it resolves", () =>
+    Effect.gen(function* () {
+      clearPendingBotDecisions();
+      const completedShell = shell({ status: "completed" });
+      const { relay, publications, currentShell } = yield* makeTestRelay();
+      yield* Ref.set(currentShell, completedShell);
+      upsertPendingBotDecision({
+        decisionId: "decision-overlay",
+        botId: BotId.make("bot-overlay"),
+        threadId: THREAD_ID,
+        createdAt: NOW,
+      });
+
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 1);
+      assert.equal(publications[0]?.state?.phase, "waiting_for_input");
+      assert.equal(publications[0]?.state?.headline, "Waiting for input");
+
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 1);
+
+      yield* Effect.sync(() => removePendingBotDecision("decision-overlay"));
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 1);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 2);
+      assert.equal(publications[1]?.state?.phase, "completed");
+    }).pipe(Effect.ensuring(Effect.sync(() => clearPendingBotDecisions()))),
+  );
+
   it.effect("publishes the parent as needing approval while its subagent waits", () =>
     Effect.gen(function* () {
       const shells = yield* Ref.make(

@@ -1,4 +1,5 @@
 import {
+  BOT_TRIGGER_MAX_CONSECUTIVE_FAILURES,
   BotLoopRunId,
   BotTriggerId,
   type BotId,
@@ -110,6 +111,11 @@ export interface BotLoopFinishRunInput {
   readonly finishedAt?: string | undefined;
 }
 
+export interface BotLoopFinishRunResult {
+  readonly run: BotLoopRun;
+  readonly autoPausedTrigger: BotTrigger | null;
+}
+
 export interface BotLoopTrackWorkerInput {
   readonly botId: BotId;
   readonly workerThreadId: ThreadId;
@@ -155,6 +161,9 @@ export class BotLoopService extends Context.Service<
     readonly finishLoopRun: (
       input: BotLoopFinishRunInput,
     ) => Effect.Effect<BotLoopRun, BotLoopError>;
+    readonly finishLoopRunWithCircuitBreaker: (
+      input: BotLoopFinishRunInput,
+    ) => Effect.Effect<BotLoopFinishRunResult, BotLoopError>;
     readonly setLoopRunWorkerThread: (input: {
       readonly runId: BotLoopRunId;
       readonly workerThreadId: ThreadId;
@@ -192,6 +201,17 @@ export const BOT_MIN_TRIGGER_INTERVAL_MINUTES = 5;
 
 const BOT_PROJECT_PREFIX = "project:bot:";
 const BOT_BRIDGE_THREAD_PREFIX = "thread:bot-bridge:";
+const CIRCUIT_BREAKER_SUMMARY_MAX_CHARS = 220;
+
+const compactCircuitBreakerSummary = (summary: string | null): string => {
+  const normalized = (summary ?? "No failure summary was recorded.").replace(/\s+/g, " ").trim();
+  return normalized.length <= CIRCUIT_BREAKER_SUMMARY_MAX_CHARS
+    ? normalized
+    : `${normalized.slice(0, CIRCUIT_BREAKER_SUMMARY_MAX_CHARS - 1)}…`;
+};
+
+const circuitBreakerPausedReason = (summary: string | null): string =>
+  `Auto-paused after ${BOT_TRIGGER_MAX_CONSECUTIVE_FAILURES} consecutive failures. Last failure: ${compactCircuitBreakerSummary(summary)}`;
 
 // Epoch day 0 (1970-01-01) was a Thursday, which is index 4 in the Sunday-first weekday order.
 const utcWeekdayOfEpochMs = (ms: number) => ((((Math.floor(ms / MS_PER_DAY) % 7) + 4) % 7) + 7) % 7;
@@ -251,6 +271,9 @@ interface BotTriggerRow {
   readonly cooldown_seconds: number;
   readonly last_triggered_at: string | null;
   readonly next_run_at: string | null;
+  readonly consecutive_failures: number;
+  readonly paused_reason: string | null;
+  readonly paused_at: string | null;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -311,6 +334,9 @@ const decodeTriggerRow = Effect.fnUntraced(function* (row: BotTriggerRow) {
     cooldownSeconds: row.cooldown_seconds,
     lastTriggeredAt: row.last_triggered_at,
     nextRunAt: row.next_run_at,
+    consecutiveFailures: row.consecutive_failures,
+    pausedReason: row.paused_reason,
+    pausedAt: row.paused_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   });
@@ -546,18 +572,22 @@ const make = Effect.gen(function* () {
         cooldown_seconds: input.cooldownSeconds ?? 0,
         last_triggered_at: null,
         next_run_at: nextRunAt,
+        consecutive_failures: 0,
+        paused_reason: null,
+        paused_at: null,
         created_at: now,
         updated_at: now,
       };
       yield* sql`
         INSERT INTO bot_triggers (
           id, bot_id, name, kind, enabled, prompt, preflight_command, every_minutes, time_of_day,
-          weekdays_json, webhook_key, cooldown_seconds, last_triggered_at, next_run_at, created_at,
-          updated_at
+          weekdays_json, webhook_key, cooldown_seconds, last_triggered_at, next_run_at,
+          consecutive_failures, paused_reason, paused_at, created_at, updated_at
         ) VALUES (
           ${row.id}, ${row.bot_id}, ${row.name}, ${row.kind}, ${row.enabled}, ${row.prompt},
           ${row.preflight_command}, ${row.every_minutes}, ${row.time_of_day}, ${row.weekdays_json},
           ${row.webhook_key}, ${row.cooldown_seconds}, ${row.last_triggered_at}, ${row.next_run_at},
+          ${row.consecutive_failures}, ${row.paused_reason}, ${row.paused_at},
           ${row.created_at}, ${row.updated_at}
         )
       `;
@@ -607,6 +637,10 @@ const make = Effect.gen(function* () {
               fromIso: now,
             })
           : row.next_run_at;
+      const resettingCircuitBreaker = input.enabled === true;
+      const consecutiveFailures = resettingCircuitBreaker ? 0 : row.consecutive_failures;
+      const pausedReason = resettingCircuitBreaker ? null : row.paused_reason;
+      const pausedAt = resettingCircuitBreaker ? null : row.paused_at;
       yield* sql`
         UPDATE bot_triggers
         SET name = ${merged.name}, enabled = ${merged.enabled ? 1 : 0}, prompt = ${merged.prompt},
@@ -614,7 +648,8 @@ const make = Effect.gen(function* () {
             every_minutes = ${merged.everyMinutes}, time_of_day = ${merged.timeOfDay},
             weekdays_json = ${encodeWeekdaysJson(merged.weekdays)}, webhook_key = ${merged.webhookKey},
             cooldown_seconds = ${merged.cooldownSeconds}, next_run_at = ${nextRunAt},
-            updated_at = ${now}
+            consecutive_failures = ${consecutiveFailures}, paused_reason = ${pausedReason},
+            paused_at = ${pausedAt}, updated_at = ${now}
         WHERE id = ${input.triggerId}
       `;
       return yield* decodeTriggerRow({
@@ -629,6 +664,9 @@ const make = Effect.gen(function* () {
         webhook_key: merged.webhookKey,
         cooldown_seconds: merged.cooldownSeconds,
         next_run_at: nextRunAt,
+        consecutive_failures: consecutiveFailures,
+        paused_reason: pausedReason,
+        paused_at: pausedAt,
         updated_at: now,
       });
     },
@@ -906,31 +944,95 @@ const make = Effect.gen(function* () {
     (effect, input) => effect.pipe(mapStorageErrors("runNow", input.botId)),
   );
 
+  const finishLoopRunWithCircuitBreaker: BotLoopService["Service"]["finishLoopRunWithCircuitBreaker"] =
+    Effect.fn("BotLoopService.finishLoopRunWithCircuitBreaker")(
+      function* (input: BotLoopFinishRunInput) {
+        return yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql<BotLoopRunRow>`
+              SELECT * FROM bot_loop_runs WHERE id = ${input.runId} LIMIT 1
+            `;
+            const row = rows[0];
+            if (row === undefined) {
+              return yield* new BotLoopNotFoundError({
+                entityKind: "loop run",
+                entityId: input.runId,
+              });
+            }
+            const finishedAt = input.finishedAt ?? (yield* nowIso());
+            yield* sql`
+              UPDATE bot_loop_runs
+              SET status = ${input.status}, summary = ${input.summary},
+                  notified_user = ${input.notifiedUser ? 1 : 0}, finished_at = ${finishedAt}
+              WHERE id = ${input.runId}
+            `;
+            let autoPausedTrigger: BotTrigger | null = null;
+            if (row.trigger_id !== null) {
+              const triggerRows = yield* sql<BotTriggerRow>`
+                SELECT * FROM bot_triggers WHERE id = ${row.trigger_id} LIMIT 1
+              `;
+              const triggerRow = triggerRows[0];
+              if (triggerRow !== undefined && input.status === "failed") {
+                const consecutiveFailures = triggerRow.consecutive_failures + 1;
+                const shouldPause =
+                  consecutiveFailures >= BOT_TRIGGER_MAX_CONSECUTIVE_FAILURES &&
+                  triggerRow.enabled === 1;
+                const pausedReason = shouldPause
+                  ? circuitBreakerPausedReason(input.summary)
+                  : triggerRow.paused_reason;
+                const pausedAt = shouldPause ? finishedAt : triggerRow.paused_at;
+                const enabled = shouldPause ? 0 : triggerRow.enabled;
+                const nextRunAt = shouldPause ? null : triggerRow.next_run_at;
+                yield* sql`
+                  UPDATE bot_triggers
+                  SET consecutive_failures = ${consecutiveFailures}, enabled = ${enabled},
+                      next_run_at = ${nextRunAt}, paused_reason = ${pausedReason},
+                      paused_at = ${pausedAt}, updated_at = ${finishedAt}
+                  WHERE id = ${triggerRow.id}
+                `;
+                if (shouldPause) {
+                  autoPausedTrigger = yield* decodeTriggerRow({
+                    ...triggerRow,
+                    enabled,
+                    next_run_at: nextRunAt,
+                    consecutive_failures: consecutiveFailures,
+                    paused_reason: pausedReason,
+                    paused_at: pausedAt,
+                    updated_at: finishedAt,
+                  });
+                }
+              } else if (
+                triggerRow !== undefined &&
+                (input.status === "completed" || input.status === "skipped_noop")
+              ) {
+                yield* sql`
+                  UPDATE bot_triggers
+                  SET consecutive_failures = 0, paused_reason = NULL, paused_at = NULL,
+                      updated_at = ${finishedAt}
+                  WHERE id = ${triggerRow.id}
+                `;
+              }
+            }
+            const run = yield* decodeLoopRunRow({
+              ...row,
+              status: input.status,
+              summary: input.summary,
+              notified_user: input.notifiedUser ? 1 : 0,
+              finished_at: finishedAt,
+            });
+            return { run, autoPausedTrigger };
+          }),
+        );
+      },
+      (effect, input) =>
+        effect.pipe(mapStorageErrors("finishLoopRunWithCircuitBreaker", input.runId)),
+    );
+
   const finishLoopRun: BotLoopService["Service"]["finishLoopRun"] = Effect.fn(
     "BotLoopService.finishLoopRun",
   )(
     function* (input: BotLoopFinishRunInput) {
-      const rows = yield* sql<BotLoopRunRow>`
-        SELECT * FROM bot_loop_runs WHERE id = ${input.runId} LIMIT 1
-      `;
-      const row = rows[0];
-      if (row === undefined) {
-        return yield* new BotLoopNotFoundError({ entityKind: "loop run", entityId: input.runId });
-      }
-      const finishedAt = input.finishedAt ?? (yield* nowIso());
-      yield* sql`
-        UPDATE bot_loop_runs
-        SET status = ${input.status}, summary = ${input.summary},
-            notified_user = ${input.notifiedUser ? 1 : 0}, finished_at = ${finishedAt}
-        WHERE id = ${input.runId}
-      `;
-      return yield* decodeLoopRunRow({
-        ...row,
-        status: input.status,
-        summary: input.summary,
-        notified_user: input.notifiedUser ? 1 : 0,
-        finished_at: finishedAt,
-      });
+      return (yield* finishLoopRunWithCircuitBreaker(input)).run;
     },
     (effect, input) => effect.pipe(mapStorageErrors("finishLoopRun", input.runId)),
   );
@@ -1142,6 +1244,7 @@ const make = Effect.gen(function* () {
     triggerWebhook,
     runNow,
     finishLoopRun,
+    finishLoopRunWithCircuitBreaker,
     setLoopRunWorkerThread,
     findActiveLoopRunByWorkerThread,
     listLoopRuns,

@@ -20,6 +20,9 @@ export const ensureBotLoopsSchema = Effect.fn("BotLoops.ensureSchema")(function*
       cooldown_seconds INTEGER NOT NULL DEFAULT 0,
       last_triggered_at TEXT,
       next_run_at TEXT,
+      consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      paused_reason TEXT,
+      paused_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )
@@ -27,6 +30,15 @@ export const ensureBotLoopsSchema = Effect.fn("BotLoops.ensureSchema")(function*
   const triggerColumns = yield* sql<{ readonly name: string }>`PRAGMA table_info(bot_triggers)`;
   if (!triggerColumns.some((column) => column.name === "preflight_command")) {
     yield* sql`ALTER TABLE bot_triggers ADD COLUMN preflight_command TEXT`;
+  }
+  if (!triggerColumns.some((column) => column.name === "consecutive_failures")) {
+    yield* sql`ALTER TABLE bot_triggers ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0`;
+  }
+  if (!triggerColumns.some((column) => column.name === "paused_reason")) {
+    yield* sql`ALTER TABLE bot_triggers ADD COLUMN paused_reason TEXT`;
+  }
+  if (!triggerColumns.some((column) => column.name === "paused_at")) {
+    yield* sql`ALTER TABLE bot_triggers ADD COLUMN paused_at TEXT`;
   }
   yield* sql`
     CREATE INDEX IF NOT EXISTS bot_triggers_bot_enabled

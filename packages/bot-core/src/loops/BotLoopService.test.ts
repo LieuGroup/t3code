@@ -1,10 +1,16 @@
+// @effect-diagnostics nodeBuiltinImport:off -- tests create isolated temporary SQLite files for schema migration coverage.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { BOT_TRIGGER_MAX_CONSECUTIVE_FAILURES } from "@t3tools/contracts";
 import type { BotId, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 import {
   BOT_MAX_ACTIVE_TRACKED_WORKERS,
@@ -825,5 +831,159 @@ describe("BotLoopService", () => {
         });
         assert.strictEqual(second.status, "started");
       }).pipe(Effect.provide(testLayer())),
+  );
+
+  it.effect(
+    "auto-pauses a trigger after three consecutive failures and re-enabling resets it",
+    () =>
+      Effect.gen(function* () {
+        const loops = yield* BotLoopService;
+        const trigger = yield* loops.createTrigger({
+          botId: botA,
+          name: "fragile-watch",
+          kind: "interval",
+          prompt: "Check a fragile system.",
+          everyMinutes: 5,
+        });
+
+        for (let failure = 1; failure <= BOT_TRIGGER_MAX_CONSECUTIVE_FAILURES; failure += 1) {
+          const started = yield* loops.runNow({
+            botId: botA,
+            triggerId: trigger.id,
+            nowIso: `2026-01-05T09:0${failure}:00.000Z`,
+            maxRunsPerDay: 10,
+          });
+          assert.strictEqual(started.status, "started");
+          const finished = yield* loops.finishLoopRunWithCircuitBreaker({
+            runId: started.run.id,
+            status: "failed",
+            summary: `failure ${failure}: command exited 1`,
+            notifiedUser: true,
+            finishedAt: `2026-01-05T09:0${failure}:30.000Z`,
+          });
+          assert.strictEqual(finished.autoPausedTrigger !== null, failure === 3);
+        }
+
+        const paused = (yield* loops.listTriggers({ botId: botA })).triggers[0];
+        assert.isDefined(paused);
+        assert.isFalse(paused?.enabled);
+        assert.isNull(paused?.nextRunAt);
+        assert.strictEqual(paused?.consecutiveFailures, BOT_TRIGGER_MAX_CONSECUTIVE_FAILURES);
+        assert.strictEqual(paused?.pausedAt, "2026-01-05T09:03:30.000Z");
+        assert.include(paused?.pausedReason ?? "", "Auto-paused after 3 consecutive failures");
+        assert.include(paused?.pausedReason ?? "", "failure 3: command exited 1");
+
+        const reenabled = yield* loops.updateTrigger({ triggerId: trigger.id, enabled: true });
+        assert.isTrue(reenabled.enabled);
+        assert.isNotNull(reenabled.nextRunAt);
+        assert.strictEqual(reenabled.consecutiveFailures, 0);
+        assert.isNull(reenabled.pausedReason);
+        assert.isNull(reenabled.pausedAt);
+      }).pipe(Effect.provide(testLayer())),
+  );
+
+  it.effect("completed and skipped_noop runs reset the failure streak", () =>
+    Effect.gen(function* () {
+      const loops = yield* BotLoopService;
+      for (const resetStatus of ["completed", "skipped_noop"] as const) {
+        const trigger = yield* loops.createTrigger({
+          botId: resetStatus === "completed" ? botA : botB,
+          name: `reset-${resetStatus}`,
+          kind: "interval",
+          prompt: "Check reset behavior.",
+          everyMinutes: 5,
+        });
+        const botId = trigger.botId;
+        const first = yield* loops.runNow({
+          botId,
+          triggerId: trigger.id,
+          nowIso: "2026-01-05T10:00:00.000Z",
+          maxRunsPerDay: 10,
+        });
+        yield* loops.finishLoopRun({
+          runId: first.run.id,
+          status: "failed",
+          summary: "first failure",
+          notifiedUser: false,
+          finishedAt: "2026-01-05T10:01:00.000Z",
+        });
+        assert.strictEqual(
+          (yield* loops.listTriggers({ botId })).triggers[0]?.consecutiveFailures,
+          1,
+        );
+
+        const second = yield* loops.runNow({
+          botId,
+          triggerId: trigger.id,
+          nowIso: "2026-01-05T10:02:00.000Z",
+          maxRunsPerDay: 10,
+        });
+        yield* loops.finishLoopRun({
+          runId: second.run.id,
+          status: resetStatus,
+          summary: resetStatus === "completed" ? "recovered" : "nothing to do",
+          notifiedUser: false,
+          finishedAt: "2026-01-05T10:03:00.000Z",
+        });
+        const reset = (yield* loops.listTriggers({ botId })).triggers[0];
+        assert.strictEqual(reset?.consecutiveFailures, 0);
+        assert.isNull(reset?.pausedReason);
+        assert.isNull(reset?.pausedAt);
+        assert.isTrue(reset?.enabled);
+      }
+    }).pipe(Effect.provide(testLayer())),
+  );
+
+  it.effect("migrates an existing bot_triggers table with circuit-breaker columns", () =>
+    Effect.gen(function* () {
+      const directory = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "t3-bot-loop-migration-"),
+      );
+      const filename = NodePath.join(directory, "loops.sqlite");
+      const sqlite = new NodeSqlite.DatabaseSync(filename);
+      sqlite.exec(`
+        CREATE TABLE bot_triggers (
+          id TEXT PRIMARY KEY,
+          bot_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('interval', 'fixed_time', 'webhook', 'worker_milestone')),
+          enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+          prompt TEXT NOT NULL,
+          every_minutes INTEGER,
+          time_of_day TEXT,
+          weekdays_json TEXT NOT NULL DEFAULT '[]',
+          webhook_key TEXT,
+          cooldown_seconds INTEGER NOT NULL DEFAULT 0,
+          last_triggered_at TEXT,
+          next_run_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO bot_triggers (
+          id, bot_id, name, kind, enabled, prompt, every_minutes, weekdays_json,
+          cooldown_seconds, created_at, updated_at
+        ) VALUES (
+          'trigger-old', 'bot-a', 'legacy', 'interval', 1, 'legacy prompt', 5, '[]',
+          0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+        );
+      `);
+      sqlite.close();
+
+      const migratedLayer = botLoopLayer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(NodeCrypto.layerSecureRandom, NodeSqliteClient.layer({ filename })),
+        ),
+      );
+      const triggers = yield* Effect.gen(function* () {
+        const loops = yield* BotLoopService;
+        return yield* loops.listTriggers({ botId: botA });
+      }).pipe(Effect.provide(migratedLayer));
+      const migrated = triggers.triggers[0];
+      assert.strictEqual(migrated?.id, "trigger-old");
+      assert.strictEqual(migrated?.consecutiveFailures, 0);
+      assert.isNull(migrated?.pausedReason);
+      assert.isNull(migrated?.pausedAt);
+      assert.isNull(migrated?.preflightCommand ?? null);
+    }),
   );
 });

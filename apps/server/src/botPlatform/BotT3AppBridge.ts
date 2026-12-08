@@ -16,6 +16,7 @@ import type {
   BotMcpToolCallResult,
 } from "@t3tools/bot-core/mcp/connections";
 import * as DateTime from "effect/DateTime";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -32,7 +33,8 @@ const MAX_ACTIVE_WORK = 20;
 const PENDING_COUNT_CONCURRENCY = 8;
 const BOT_PROJECT_PREFIX = "project:bot:";
 const BOT_BRIDGE_PROVIDER_INSTANCE_ID = "bot-t3-code";
-const DEFAULT_SEARCH_QUERY = "t3_thread t3_project t3_worktree schedule preview device";
+const DEFAULT_SEARCH_QUERY =
+  "t3_thread t3_project t3_worktree schedule preview device request_secret html_preview";
 
 /** Meta wrappers the bridge unwraps itself; a bot never sees or calls them by name. */
 const META_WRAPPER_TOOLS: ReadonlySet<string> = new Set(["tool_search", "tool_call"]);
@@ -55,6 +57,7 @@ const READ_ONLY_T3_TOOLS: ReadonlySet<string> = new Set([
   "read_issue",
   "list_scheduled_tasks",
   "task_status",
+  "html_preview",
 ]);
 
 const READ_ONLY_PREVIEW_TOOLS: ReadonlySet<string> = new Set([
@@ -83,6 +86,19 @@ const isPreviewTool = (toolName: string): boolean =>
   toolName.startsWith("preview_") || toolName.startsWith("browser_");
 
 const isDeviceTool = (toolName: string): boolean => toolName.startsWith("device_");
+
+/**
+ * Interactive and long-running tools own their lifecycle and may legitimately outlive the bridge's
+ * ordinary request window. Their MCP tokens stay valid in `McpSessionRegistry`, so the bridge lets
+ * the underlying tool/fetch interruption controls decide when they finish.
+ */
+const timeoutForT3Tool = (toolName: string): Duration.Input | null =>
+  toolName === "request_secret" ||
+  toolName === "html_preview" ||
+  isPreviewTool(toolName) ||
+  isDeviceTool(toolName)
+    ? null
+    : REQUEST_TIMEOUT;
 
 /**
  * Whether a bot's T3 Code app access lets it call this T3 MCP tool. `read` is an allow-list so a
@@ -528,13 +544,19 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
     readonly method: string;
     readonly params?: unknown;
     readonly sessionId?: string | undefined;
-  }): Effect.Effect<McpReply> =>
-    sendMcpRequest(input).pipe(
-      Effect.timeout(REQUEST_TIMEOUT),
+    readonly timeout?: Duration.Input | null | undefined;
+  }): Effect.Effect<McpReply> => {
+    const request = sendMcpRequest(input);
+    return (
+      input.timeout === null
+        ? request
+        : request.pipe(Effect.timeout(input.timeout ?? REQUEST_TIMEOUT))
+    ).pipe(
       Effect.catchCause(() =>
         Effect.succeed({ ok: false as const, detail: `MCP ${input.method} request failed` }),
       ),
     );
+  };
 
   /** `/mcp` is sessionful: every request after `initialize` must carry its session id. */
   const initializeSession = (authorization: string): Effect.Effect<string | undefined> =>
@@ -572,6 +594,7 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
     sessionId: string | undefined,
     name: string,
     args: unknown,
+    timeout?: Duration.Input | null,
   ): Effect.Effect<McpReply> =>
     mcpRequest({
       authorization,
@@ -579,6 +602,7 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
       id: "call",
       method: "tools/call",
       params: { name, arguments: args ?? {} },
+      timeout,
     });
 
   const resolveLiveCallerShell = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -887,13 +911,26 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
         const sessionId = yield* initializeSession(authorization);
         const listed = yield* listTools(authorization, sessionId);
         const names = new Set(listed.map((tool) => tool.name));
+        const logicalToolTimeout = timeoutForT3Tool(input.toolName);
         const reply = names.has(input.toolName)
-          ? yield* callTool(authorization, sessionId, input.toolName, callArguments)
+          ? yield* callTool(
+              authorization,
+              sessionId,
+              input.toolName,
+              callArguments,
+              logicalToolTimeout,
+            )
           : names.has("tool_call")
-            ? yield* callTool(authorization, sessionId, "tool_call", {
-                name: input.toolName,
-                arguments: callArguments ?? {},
-              })
+            ? yield* callTool(
+                authorization,
+                sessionId,
+                "tool_call",
+                {
+                  name: input.toolName,
+                  arguments: callArguments ?? {},
+                },
+                logicalToolTimeout,
+              )
             : undefined;
         if (reply === undefined) {
           return {

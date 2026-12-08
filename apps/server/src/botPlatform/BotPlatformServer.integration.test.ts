@@ -51,6 +51,7 @@ import {
 } from "@t3tools/bot-core/server/BotPlatformShared";
 import { requiredScopeForRpcMethod } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import * as AgentAwarenessRelay from "../relay/AgentAwarenessRelay.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -918,6 +919,7 @@ describe("BotPlatform server integration", () => {
           }
         >();
         let launchedCounter = 0;
+        const publishedAwarenessThreads: Array<ThreadId> = [];
 
         const orchestrationMocks = Layer.mergeAll(
           Layer.succeed(ProjectService.ProjectService, {
@@ -961,6 +963,15 @@ describe("BotPlatform server integration", () => {
                 return { sequence: 1 };
               }),
           } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+          Layer.succeed(AgentAwarenessRelay.AgentAwarenessRelay, {
+            publishThread: (threadId: ThreadId) =>
+              Effect.sync(() => {
+                publishedAwarenessThreads.push(threadId);
+              }),
+            drain: Effect.void,
+            requestCatchUp: () => Effect.void,
+            start: () => Effect.void,
+          } as unknown as AgentAwarenessRelay.AgentAwarenessRelay["Service"]),
           Layer.succeed(ProjectionStore.ProjectionStoreV2, {
             getThreadShell: (threadId: ThreadId) =>
               Effect.succeed(liveShells.get(threadId) ?? null),
@@ -1174,6 +1185,7 @@ describe("BotPlatform server integration", () => {
                 event.requestId === `bot-decision:${proposed.id}`,
             ),
           );
+          assert.deepEqual(publishedAwarenessThreads, [mainThreadId]);
 
           const beforeResolveMessages = sentMessages.length;
           yield* server.decisionsResolve({
@@ -1195,6 +1207,51 @@ describe("BotPlatform server integration", () => {
                 event.resolution === "resolved",
             ),
           );
+          assert.deepEqual(publishedAwarenessThreads, [mainThreadId, mainThreadId]);
+
+          // 6. Three consecutive preflight failures trip the loop circuit breaker, pause the
+          // trigger, and notify the user on the bot's main thread.
+          const failingTrigger = yield* loops.createTrigger({
+            botId: bot.id,
+            name: "broken-preflight",
+            kind: "interval",
+            prompt: "Check broken deployment.",
+            preflightCommand: "kill -TERM $$",
+            everyMinutes: 15,
+          });
+          yield* registry.setUnread({ botId: bot.id, unread: false });
+          const beforeCircuitMessages = sentMessages.length;
+          for (let failure = 1; failure <= 3; failure += 1) {
+            const failedRun = yield* server.triggersRunNow({
+              botId: bot.id,
+              triggerId: failingTrigger.id,
+            });
+            assert.strictEqual(failedRun.run.status, "failed");
+          }
+          const pausedTrigger = (yield* server.triggersList({ botId: bot.id })).triggers.find(
+            (trigger) => trigger.id === failingTrigger.id,
+          );
+          assert.strictEqual(pausedTrigger?.enabled, false);
+          assert.strictEqual(pausedTrigger?.consecutiveFailures, 3);
+          assert.isNull(pausedTrigger?.nextRunAt);
+          assert.include(
+            pausedTrigger?.pausedReason ?? "",
+            "Auto-paused after 3 consecutive failures",
+          );
+          assert.strictEqual((yield* registry.getBot(bot.id)).unread, true);
+          assert.strictEqual(sentMessages.length, beforeCircuitMessages + 1);
+          const circuitNotice = sentMessages.at(-1);
+          assert.strictEqual(circuitNotice?.threadId, mainThreadId);
+          assert.include(circuitNotice?.text ?? "", "[Loop circuit breaker: broken-preflight]");
+          assert.include(circuitNotice?.text ?? "", "re-enable the trigger in Bot Inspector");
+
+          const reenabledTrigger = yield* server.triggersUpdate({
+            triggerId: failingTrigger.id,
+            enabled: true,
+          });
+          assert.strictEqual(reenabledTrigger.trigger.enabled, true);
+          assert.strictEqual(reenabledTrigger.trigger.consecutiveFailures, 0);
+          assert.isNull(reenabledTrigger.trigger.pausedReason);
           assert.strictEqual(hookTrigger.kind, "webhook");
         }).pipe(Effect.provide(fullLayer));
       }).pipe(Effect.provide(NodeServices.layer)),

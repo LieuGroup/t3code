@@ -928,6 +928,8 @@ export const BotTriggerKind = Schema.Literals([
 ]);
 export type BotTriggerKind = typeof BotTriggerKind.Type;
 
+export const BOT_TRIGGER_MAX_CONSECUTIVE_FAILURES = 3;
+
 export const BotTrigger = Schema.Struct({
   id: BotTriggerId,
   botId: BotId,
@@ -943,6 +945,9 @@ export const BotTrigger = Schema.Struct({
   cooldownSeconds: NonNegativeInt,
   lastTriggeredAt: Schema.NullOr(IsoDateTime),
   nextRunAt: Schema.NullOr(IsoDateTime),
+  consecutiveFailures: NonNegativeInt,
+  pausedReason: Schema.NullOr(Schema.String),
+  pausedAt: Schema.NullOr(IsoDateTime),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });

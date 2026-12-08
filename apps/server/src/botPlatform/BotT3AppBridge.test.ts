@@ -10,6 +10,9 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import type * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
 import * as NodeHttp from "node:http";
 
 import {
@@ -163,6 +166,19 @@ interface MockMcpServer {
 /** Mirrors the real `/mcp` transport: everything after `initialize` needs its session id. */
 const MOCK_SESSION_ID = "mock-session";
 
+interface DelayedMockResult {
+  readonly mockDelayMs: number;
+  readonly result: unknown;
+}
+
+const delayedMockResult = (result: unknown, mockDelayMs = 30): DelayedMockResult => ({
+  mockDelayMs,
+  result,
+});
+
+const isDelayedMockResult = (value: unknown): value is DelayedMockResult =>
+  typeof value === "object" && value !== null && "mockDelayMs" in value && "result" in value;
+
 const startMockMcpServer = (
   handle: (request: JsonRpcRequest) => unknown | undefined,
 ): Effect.Effect<MockMcpServer & { readonly close: () => Promise<void> }> =>
@@ -188,16 +204,23 @@ const startMockMcpServer = (
               response.writeHead(400).end();
               return;
             }
+            const writeJson = (result: unknown) => {
+              response.writeHead(200, {
+                "content-type": "application/json",
+                ...(parsed.method === "initialize" ? { "mcp-session-id": MOCK_SESSION_ID } : {}),
+              });
+              response.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result }));
+            };
             const result = handle(parsed);
             if (result === undefined) {
               response.writeHead(202).end();
               return;
             }
-            response.writeHead(200, {
-              "content-type": "application/json",
-              ...(parsed.method === "initialize" ? { "mcp-session-id": MOCK_SESSION_ID } : {}),
-            });
-            response.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result }));
+            if (isDelayedMockResult(result)) {
+              setTimeout(() => writeJson(result.result), result.mockDelayMs);
+              return;
+            }
+            writeJson(result);
           });
         });
         server.on("error", reject);
@@ -212,16 +235,20 @@ const startMockMcpServer = (
             requests,
             authorizations,
             sessionIds,
-            close: () => new Promise<void>((done) => server.close(() => done())),
+            close: () =>
+              new Promise<void>((done) => {
+                server.close(() => done());
+                server.closeAllConnections();
+              }),
           });
         });
       }),
   );
 
-const withMockMcpServer = <A>(
+const withMockMcpServer = <A, R>(
   handle: (request: JsonRpcRequest) => unknown | undefined,
-  run: (server: MockMcpServer) => Effect.Effect<A, unknown>,
-): Effect.Effect<A, unknown> =>
+  run: (server: MockMcpServer) => Effect.Effect<A, unknown, R>,
+): Effect.Effect<A, unknown, R> =>
   Effect.acquireUseRelease(
     startMockMcpServer(handle),
     (server) => run(server),
@@ -283,6 +310,7 @@ describe("isBotT3ToolAllowed", () => {
       "read_issue",
       "list_scheduled_tasks",
       "task_status",
+      "html_preview",
     ]) {
       assert.isTrue(isBotT3ToolAllowed(toolName, access("read")), toolName);
     }
@@ -380,7 +408,7 @@ describe("capabilitiesForBotAppAccess", () => {
 });
 
 /** `it.effect` for a bridge whose dependency slices keep upstream error types opaque. */
-const itEffect = (name: string, body: () => Effect.Effect<unknown, unknown>) =>
+const itEffect = (name: string, body: () => Effect.Effect<unknown, unknown, Scope.Scope>) =>
   it.effect(name, () => body().pipe(Effect.orDie));
 
 describe("workContext", () => {
@@ -575,6 +603,37 @@ const coreOnlyHandler = (request: JsonRpcRequest): unknown | undefined => {
   return undefined;
 };
 
+const LONG_RUNNING_TOOLS = ["request_secret", "html_preview", "preview_snapshot", "device_list"];
+
+const delayedCatalogHandler =
+  (deferred: boolean, onToolCall?: () => void) => (request: JsonRpcRequest) => {
+    if (request.method === "initialize") return { protocolVersion: "2025-06-18", capabilities: {} };
+    if (request.method === "tools/list") {
+      return {
+        tools: deferred
+          ? deferredCatalog
+          : [
+              ...directCatalog,
+              ...LONG_RUNNING_TOOLS.map((name) => ({ name, description: name, inputSchema: {} })),
+            ],
+      };
+    }
+    if (request.method === "tools/call") {
+      onToolCall?.();
+      const params = request.params as
+        | { readonly name?: string; readonly arguments?: Record<string, unknown> }
+        | undefined;
+      const logicalName =
+        params?.name === "tool_call"
+          ? (params.arguments as { readonly name?: string } | undefined)?.name
+          : params?.name;
+      return delayedMockResult({
+        content: [{ type: "text", text: `called ${logicalName ?? "unknown"}` }],
+      });
+    }
+    return undefined;
+  };
+
 /** Lists the catalog but never answers a call, so the call itself is what fails. */
 const failingCallHandler = (request: JsonRpcRequest): unknown | undefined => {
   if (request.method === "initialize") return { protocolVersion: "2025-06-18", capabilities: {} };
@@ -701,7 +760,7 @@ describe("searchToolsForBot", () => {
           | undefined;
         assert.equal(
           searchParams?.arguments?.query,
-          "t3_thread t3_project t3_worktree schedule preview device",
+          "t3_thread t3_project t3_worktree schedule preview device request_secret html_preview",
         );
       }),
     ),
@@ -780,6 +839,57 @@ describe("callToolForBot", () => {
         });
       }),
     ),
+  );
+
+  itEffect("does not apply the bridge timeout to long-running direct or wrapped tools", () =>
+    Effect.gen(function* () {
+      for (const deferred of [false, true]) {
+        let notifyToolCall: () => void = () => undefined;
+        yield* withMockMcpServer(
+          delayedCatalogHandler(deferred, () => notifyToolCall()),
+          (server) =>
+            Effect.gen(function* () {
+              const bridge = makeBotT3AppBridge({
+                registry: registryFor(access("work", true, true)),
+                port: server.port,
+                mcpSessions: makeMcpSessions().service,
+              });
+              for (const toolName of LONG_RUNNING_TOOLS) {
+                let resolveToolCallObserved!: () => void;
+                const toolCallObserved = new Promise<void>((resolve) => {
+                  resolveToolCallObserved = resolve;
+                });
+                notifyToolCall = resolveToolCallObserved;
+                const call = yield* bridge
+                  .callToolForBot({ botId, toolName, arguments: {} })
+                  .pipe(Effect.forkChild);
+                yield* Effect.promise(() => toolCallObserved);
+                yield* TestClock.adjust("21 seconds");
+                const result = yield* Fiber.join(call);
+                assert.equal(
+                  result.status,
+                  "ok",
+                  `${toolName} (${deferred ? "wrapped" : "direct"}) must outlive the bridge timeout`,
+                );
+                assert.equal(result.text, `called ${toolName}`);
+              }
+
+              let resolveOrdinaryCallObserved!: () => void;
+              const ordinaryCallObserved = new Promise<void>((resolve) => {
+                resolveOrdinaryCallObserved = resolve;
+              });
+              notifyToolCall = resolveOrdinaryCallObserved;
+              const ordinary = yield* bridge
+                .callToolForBot({ botId, toolName: "t3_project_list", arguments: {} })
+                .pipe(Effect.forkChild);
+              yield* Effect.promise(() => ordinaryCallObserved);
+              yield* TestClock.adjust("21 seconds");
+              const ordinaryResult = yield* Fiber.join(ordinary);
+              assert.equal(ordinaryResult.status, "unreachable");
+            }),
+        );
+      }
+    }),
   );
 
   itEffect("reports unreachable when the tool is not exposed", () =>

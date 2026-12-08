@@ -54,6 +54,9 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
+// BEGIN LILBOT-HOOK: bot-decision-awareness
+import * as BotDecisions from "../botPlatform/BotDecisionAwareness.ts";
+// END LILBOT-HOOK
 
 export class AgentAwarenessRelay extends Context.Service<
   AgentAwarenessRelay,
@@ -401,27 +404,32 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
   readonly threads: ReadonlyArray<AgentAwarenessThread>;
 }): ReadonlyArray<ThreadId> {
   const projectById = new Map(input.projects.map((project) => [project.id, project]));
-  return input.threads
-    .filter((thread) => {
-      // Publishing a waiting subagent republishes its top-level thread.
-      if (subagentAwaitsUser(thread)) return true;
-      const project = projectById.get(thread.projectId);
-      if (!project) {
-        return false;
-      }
-      const state = projectThreadAwarenessV2({
-        environmentId: input.environmentId,
-        project,
-        thread,
-      });
-      return (
-        state !== null &&
-        (state.phase !== "completed" && state.phase !== "failed"
-          ? true
-          : terminalWorkSinceStart(thread, input.startedAt))
-      );
-    })
-    .map((thread) => thread.id);
+  return (
+    input.threads
+      .filter((thread) => {
+        // Publishing a waiting subagent republishes its top-level thread.
+        if (subagentAwaitsUser(thread)) return true;
+        const project = projectById.get(thread.projectId);
+        if (!project) {
+          return false;
+        }
+        const state = projectThreadAwarenessV2({
+          environmentId: input.environmentId,
+          project,
+          thread,
+        });
+        return (
+          state !== null &&
+          (state.phase !== "completed" && state.phase !== "failed"
+            ? true
+            : terminalWorkSinceStart(thread, input.startedAt))
+        );
+      })
+      // BEGIN LILBOT-HOOK: bot-decision-awareness
+      .map((thread) => thread.id)
+      .concat(BotDecisions.extraThreadIds(input.threads))
+  );
+  // END LILBOT-HOOK
 }
 
 /** @public */
@@ -602,7 +610,10 @@ export const make = Effect.gen(function* () {
       environmentId,
       thread,
       project,
-      pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
+      // BEGIN LILBOT-HOOK: bot-decision-awareness
+      pendingSubagentRequest:
+        BotDecisions.overlayForThread(threadId) ?? (yield* currentSubagentRequestFor(threadId)),
+      // END LILBOT-HOOK
     });
     const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
