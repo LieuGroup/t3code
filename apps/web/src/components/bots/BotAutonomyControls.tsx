@@ -43,7 +43,7 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 
 const MAX_RUNS_PER_DAY_CAP = 500;
 const MAX_PROTECTED_DOMAIN_CHARS = 64;
-const MAX_VISIBLE_WORKERS = 4;
+const MAX_VISIBLE_WORKERS = 6;
 const expandedStateByBotId = new Map<string, boolean>();
 const DEFAULT_PROTECTED_DOMAIN_SET = new Set(
   DEFAULT_BOT_PROTECTED_DOMAINS.map((domain) => domain.trim().toLowerCase()),
@@ -197,11 +197,13 @@ export function BotAutonomyControls({
       latestRunByTriggerId.set(run.triggerId, run);
     }
   }
-  const activeWorkers = workers.filter(isActiveWorker);
-  const visibleWorkers =
-    activeWorkers.length > 0
-      ? activeWorkers.slice(0, MAX_VISIBLE_WORKERS)
-      : workers.slice(0, MAX_VISIBLE_WORKERS);
+  const sortedWorkers = [...workers].sort((a, b) => {
+    const activeDiff = Number(isActiveWorker(b)) - Number(isActiveWorker(a));
+    if (activeDiff !== 0) return activeDiff;
+    return b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt);
+  });
+  const activeWorkers = sortedWorkers.filter(isActiveWorker);
+  const visibleWorkers = sortedWorkers.slice(0, MAX_VISIBLE_WORKERS);
 
   const summaryParts = [
     activeLevelOption.label,
@@ -830,7 +832,7 @@ export function BotAutonomyControls({
                         <span className="truncate text-foreground">{worker.purpose}</span>
                         {worker.lastSummary ? (
                           <span className="truncate text-2xs text-muted-foreground">
-                            {worker.lastSummary}
+                            {stripInlineMarkdown(worker.lastSummary)}
                           </span>
                         ) : null}
                       </div>

@@ -74,11 +74,12 @@ export const pendingBotDecisionThreadIds = (): ReadonlyArray<ThreadId> => [
   ...decisionIdsByThreadId.keys(),
 ];
 
-export const extraThreadIds = (
-  threads: ReadonlyArray<{ readonly id: ThreadId }>,
+export const appendPendingThreadIds = (
+  activeThreadIds: ReadonlyArray<ThreadId>,
 ): ReadonlyArray<ThreadId> => {
-  const listed = new Set(threads.map((thread) => thread.id));
-  return pendingBotDecisionThreadIds().filter((threadId) => !listed.has(threadId));
+  const listed = new Set(activeThreadIds);
+  const extra = pendingBotDecisionThreadIds().filter((threadId) => !listed.has(threadId));
+  return extra.length === 0 ? activeThreadIds : [...activeThreadIds, ...extra];
 };
 
 export const overlayForThread = (threadId: ThreadId): SubagentRequestAwareness | null => {

@@ -214,6 +214,8 @@ const make = Effect.gen(function* () {
       Effect.mapError(storageError(operation)),
     );
 
+  let tempFileCounter = 0;
+
   const isContained = (rootRealPath: string, candidateRealPath: string): boolean => {
     const relative = path.relative(rootRealPath, candidateRealPath);
     return (
@@ -465,7 +467,11 @@ const make = Effect.gen(function* () {
     }
 
     const nowMillis = yield* Clock.currentTimeMillis;
-    const tempPath = path.join(realPlaybooksDir, `.${slug}.md.${nowMillis}.tmp`);
+    tempFileCounter += 1;
+    const tempPath = path.join(
+      realPlaybooksDir,
+      `.${slug}.md.${process.pid}.${nowMillis}.${tempFileCounter}.tmp`,
+    );
     yield* fileSystem.writeFileString(tempPath, input.content).pipe(
       Effect.andThen(fileSystem.rename(tempPath, target.filePath)),
       Effect.tapError(() => fileSystem.remove(tempPath).pipe(Effect.ignore)),

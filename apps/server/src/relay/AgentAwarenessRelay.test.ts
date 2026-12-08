@@ -164,7 +164,7 @@ describe("startup agent activity", () => {
     assert.deepStrictEqual(ids, [THREAD_ID, newCompleted, newFailed]);
   });
 
-  it("includes threads with pending bot decisions in catch-up work", () => {
+  it("includes settled or completed threads with pending bot decisions in catch-up work", () => {
     clearPendingBotDecisions();
     const decisionThreadId = ThreadId.make("bot-decision-thread");
     upsertPendingBotDecision({
@@ -178,7 +178,13 @@ describe("startup agent activity", () => {
         environmentId: EnvironmentId.make("relay-env"),
         startedAt: DateTime.toEpochMillis(DateTime.makeUnsafe(NOW)),
         projects: [{ id: PROJECT_ID, title: "Project" }],
-        threads: [],
+        threads: [
+          shell({
+            id: decisionThreadId,
+            status: "completed",
+            latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T11:59:59.000Z"),
+          }),
+        ],
       });
       assert.deepStrictEqual(ids, [decisionThreadId]);
     } finally {

@@ -185,9 +185,9 @@ const BOT_SESSION_ALLOWED_DRIVERS: ReadonlySet<string> = new Set([
 // Automatic fallback stays on native bot engines; local ACP harnesses are opt-in per bot so
 // bots never silently fall back onto unisolated remote ACP registry coding CLIs.
 const BOT_SESSION_FALLBACK_DRIVER_RANK: Readonly<Record<string, number>> = {
-  claudeAgent: 0,
-  antigravity: 1,
-  pi: 2,
+  pi: 0,
+  claudeAgent: 1,
+  antigravity: 2,
 };
 
 const FALLBACK_BOT_MODEL_SELECTION: ModelSelection = {
@@ -240,6 +240,14 @@ export const resolveBotSessionModelSelection = (
 
   for (const snapshot of enabledCandidates) {
     const model =
+      (snapshot.driver === "pi"
+        ? snapshot.models.find(
+            (entry) =>
+              entry.isLegacy !== true &&
+              entry.slug.trim().length > 0 &&
+              (/deepseek/i.test(entry.slug) || /deepseek/i.test(entry.name)),
+          )
+        : undefined) ??
       snapshot.models.find((entry) => entry.isLegacy !== true && entry.slug.trim().length > 0) ??
       snapshot.models.find((entry) => entry.slug.trim().length > 0);
     if (model !== undefined) {
@@ -1496,6 +1504,28 @@ export const layer = Layer.effect(
     const loopsChanged = publish(events, "loopsChanged");
     const playbooksChanged = publish(events, "playbooksChanged");
 
+    const syncMainThreadModelSelection = Effect.fn(
+      "BotPlatformServer.syncMainThreadModelSelection",
+    )(function* (botId: BotId, modelSelection: ModelSelection | null) {
+      if (modelSelection === null || threadManagementOption._tag !== "Some") return;
+      const conversation = yield* sessions
+        .getMainConversation({ botId })
+        .pipe(Effect.orElseSucceed(() => null));
+      const activeMain =
+        conversation?.sessions.find((s) => s.id === conversation.activeSessionId) ??
+        conversation?.sessions.at(-1);
+      if (activeMain === undefined) return;
+      const commandId = CommandId.make(`bot-model:${yield* random.uuidV4()}`);
+      yield* threadManagementOption.value
+        .dispatch({
+          type: "thread.model-selection.set",
+          commandId,
+          threadId: activeMain.threadId,
+          modelSelection,
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+    });
+
     const service = BotPlatformServer.of({
       botsList: () => mapRpcError(registry.listBots()),
       botsCreate: (input) =>
@@ -1515,6 +1545,11 @@ export const layer = Layer.effect(
       botsUpdate: (input) =>
         mapRpcError(
           registry.updateBot(input).pipe(
+            Effect.tap((result) =>
+              input.modelSelection !== undefined
+                ? syncMainThreadModelSelection(input.botId, result.bot.modelSelection)
+                : Effect.void,
+            ),
             Effect.tap(() => botsChanged),
             Effect.tap(() =>
               trackUsage({
@@ -1589,6 +1624,7 @@ export const layer = Layer.effect(
               yield* memory
                 .markContextReset(existingMain.threadId)
                 .pipe(Effect.ignoreCause({ log: true }));
+              yield* syncMainThreadModelSelection(input.botId, bot.modelSelection);
               if (result.endedSession !== null) {
                 yield* reviewer
                   .triggerImmediateReview({

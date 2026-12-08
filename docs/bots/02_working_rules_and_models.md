@@ -8,28 +8,30 @@ Operational rules for agents and maintainers working on `LieuGroup/t3code` and `
 Match the provider, model, and harness to the kind of work rather than defaulting every task to the
 most expensive frontier session:
 
-1. **SWE 2.1 (Devin) — default execution workhorse (local and cloud).**
-   - Prefer SWE 2.1 for routine implementation, refactors, test suites, bug fixes, and parallel
-     background work (covered by free access / Devin Max subscription).
+1. **Pi · DeepSeek (`hpc-deepseek/deepseek-v4.1-flash`) — default local execution workhorse.**
+   - Default to **DeepSeek via Pi** for all local work: bot chat turns, local coding workers
+     (`coderModelSelection` / `t3_thread_launch`), routine/loop sessions, memory consolidation,
+     feature slices, refactors, test suites, and bug fixes.
+   - Fast, zero marginal cost on Phoenix HPC, and unconstrained by cloud session caps—scale local
+     parallelism to host CPU/RAM limits. Other local Pi models (`localhost` / HPC Qwen) may be used
+     for lightweight local utility tasks.
+2. **SWE 2.1 (Devin) — Devin cloud only.**
+   - Reserve **SWE 2.1** for **Devin cloud** sessions (where remote sandboxes and cloud automation
+     fit best). Avoid dispatching local ACP SWE 2.1 workers when Pi DeepSeek is available, as local
+     ACP SWE 2.1 is significantly slower than local DeepSeek/Neon.
    - **Cloud concurrency limit: maximum 4 concurrent cloud Devin sessions.** Do not fan out past 4
-     active cloud Devin runs; queue or serialize additional cloud work instead. **Local sessions
-     have no fixed cap**—scale them according to host CPU/RAM limits.
-2. **Pi with existing `localhost` models — local zero-marginal-cost utility work.**
-   - Use Pi wired to the localhost models already available on this machine for fast local loops,
-     lightweight triage, mechanical edits, background memory review, and privacy-sensitive local
-     tasks.
-3. **Neon and Antigravity models — design and flexible general work.**
-   - Use **Neon** by default for UI/UX design, layout/visual hierarchy, frontend and mobile polish,
-     and product/architecture shaping (especially alongside Paper Desktop, browser preview, and
-     mobile device inspection).
-   - Other **Antigravity** models may be used freely for general implementation, multimodal checks,
-     or orchestration when convenient.
+     active cloud Devin runs; queue or serialize additional cloud work instead.
+3. **Neon and Antigravity models — UI/UX design and selective deep passes.**
+   - Use **Neon** when doing UI/UX design, layout/visual hierarchy, frontend and mobile polish
+     (especially alongside Paper Desktop, browser preview, and mobile device inspection), or
+     high-leverage architecture/code-review passes.
+   - Other **Antigravity** models may be used for multimodal checks or orchestration when needed.
 4. **Advisor escalation (Carbon or stronger) — hard problems only.**
    - Escalate to higher-tier models such as **Carbon** as an advisor, architecture reviewer, or
      tie-breaker when a task is genuinely difficult—subtle orchestration/Effect/SQLite invariants,
      security/OAuth boundaries, persistent bugs, or high-leverage design decisions.
-   - Keep routine execution on SWE 2.1, Pi localhost, or standard Antigravity models; bring in an
-     advisor to unblock or review, not to write boilerplate.
+   - Keep routine execution on Pi DeepSeek (local) or SWE 2.1 (Devin cloud); bring in an advisor to
+     unblock or review, not to write boilerplate.
 5. **Scale reasoning effort to the task.**
    - Never leave reasoning effort pinned to maximum for trivial work, and do not starve hard bugs
      with minimal reasoning:

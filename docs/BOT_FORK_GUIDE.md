@@ -10,7 +10,7 @@ See [docs/bots/README.md](./bots/README.md) for the platform's vision, custom AC
 
 - **Active bot engines:** Claude Code, Antigravity (ACP), and Pi (including localhost models).
 - **Future bot engine:** Standalone local custom ACP harnesses plugged in via upstream `acpRegistry` (`source: "local"`). See [docs/bots/01_custom_harness.md](./bots/01_custom_harness.md).
-- **Repo agent routing:** Use SWE 2.1 for local (unconstrained by cloud cap) and cloud Devin (max 4 concurrent cloud sessions), Pi localhost models, Neon/Antigravity for design and general work, and stronger advisor models (such as Carbon) for hard problems, scaling reasoning effort to each task. See [docs/bots/02_working_rules_and_models.md](./bots/02_working_rules_and_models.md).
+- **Repo agent routing:** Default to **Pi · DeepSeek (`hpc-deepseek/deepseek-v4.1-flash`)** for all local work (bots, workers, routines, coding), reserve **SWE 2.1** for **Devin cloud** sessions (max 4 concurrent cloud sessions), use Neon/Antigravity selectively for UI/UX design or deep review passes, and escalate hard problems to advisor models (such as Carbon), scaling reasoning effort to each task. See [docs/bots/02_working_rules_and_models.md](./bots/02_working_rules_and_models.md).
 - **Out of scope for now:** Codex (do not add Codex-specific bot work, memory hacks, or tests unless explicitly requested).
 
 ---

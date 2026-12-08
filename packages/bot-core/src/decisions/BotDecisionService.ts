@@ -158,17 +158,15 @@ export const evaluateAutonomyDecision = (
         reason: "Co-build posture requires human approval for every action.",
       };
     case "co-pilot":
-      if (allowed && input.risk === "low") {
+      if (allowed) {
         return {
           autoExecute: true,
-          reason: "Co-pilot auto-executes low-risk actions in auto-allowed classes.",
+          reason: "Co-pilot auto-executes non-high-risk actions in auto-allowed classes.",
         };
       }
       return {
         autoExecute: false,
-        reason: allowed
-          ? "Co-pilot requires approval for medium-risk actions."
-          : "The action class is not auto-allowed.",
+        reason: "The action class is not auto-allowed.",
       };
     case "autopilot":
       if (allowed || input.risk === "low") {

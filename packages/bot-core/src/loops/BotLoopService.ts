@@ -1174,22 +1174,22 @@ const make = Effect.gen(function* () {
             ? yield* sql<BotTrackedWorkerRow>`
                 SELECT * FROM bot_tracked_workers
                 WHERE state IN ('running', 'waiting_approval')
-                ORDER BY created_at ASC, worker_thread_id ASC
+                ORDER BY updated_at DESC, created_at DESC, worker_thread_id DESC
               `
             : yield* sql<BotTrackedWorkerRow>`
                 SELECT * FROM bot_tracked_workers
-                ORDER BY created_at ASC, worker_thread_id ASC
+                ORDER BY updated_at DESC, created_at DESC, worker_thread_id DESC
               `
           : activeOnly
             ? yield* sql<BotTrackedWorkerRow>`
                 SELECT * FROM bot_tracked_workers
                 WHERE bot_id = ${input.botId} AND state IN ('running', 'waiting_approval')
-                ORDER BY created_at ASC, worker_thread_id ASC
+                ORDER BY updated_at DESC, created_at DESC, worker_thread_id DESC
               `
             : yield* sql<BotTrackedWorkerRow>`
                 SELECT * FROM bot_tracked_workers
                 WHERE bot_id = ${input.botId}
-                ORDER BY created_at ASC, worker_thread_id ASC
+                ORDER BY updated_at DESC, created_at DESC, worker_thread_id DESC
               `;
       return yield* Effect.forEach(rows, (row) => decodeTrackedWorkerRow(row));
     },

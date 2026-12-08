@@ -404,31 +404,29 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
   readonly threads: ReadonlyArray<AgentAwarenessThread>;
 }): ReadonlyArray<ThreadId> {
   const projectById = new Map(input.projects.map((project) => [project.id, project]));
-  return (
-    input.threads
-      .filter((thread) => {
-        // Publishing a waiting subagent republishes its top-level thread.
-        if (subagentAwaitsUser(thread)) return true;
-        const project = projectById.get(thread.projectId);
-        if (!project) {
-          return false;
-        }
-        const state = projectThreadAwarenessV2({
-          environmentId: input.environmentId,
-          project,
-          thread,
-        });
-        return (
-          state !== null &&
-          (state.phase !== "completed" && state.phase !== "failed"
-            ? true
-            : terminalWorkSinceStart(thread, input.startedAt))
-        );
-      })
-      // BEGIN LILBOT-HOOK: bot-decision-awareness
-      .map((thread) => thread.id)
-      .concat(BotDecisions.extraThreadIds(input.threads))
-  );
+  const activeThreadIds = input.threads
+    .filter((thread) => {
+      // Publishing a waiting subagent republishes its top-level thread.
+      if (subagentAwaitsUser(thread)) return true;
+      const project = projectById.get(thread.projectId);
+      if (!project) {
+        return false;
+      }
+      const state = projectThreadAwarenessV2({
+        environmentId: input.environmentId,
+        project,
+        thread,
+      });
+      return (
+        state !== null &&
+        (state.phase !== "completed" && state.phase !== "failed"
+          ? true
+          : terminalWorkSinceStart(thread, input.startedAt))
+      );
+    })
+    .map((thread) => thread.id);
+  // BEGIN LILBOT-HOOK: bot-decision-awareness
+  return BotDecisions.appendPendingThreadIds(activeThreadIds);
   // END LILBOT-HOOK
 }
 

@@ -843,11 +843,31 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
-    ensureCommandTranscripts(command).pipe(
-      Effect.andThen(assertDispatchTargetEnabled(command)),
-      Effect.andThen(orchestrator.dispatch(command)),
-    );
+  const dispatch: ThreadManagementServiceShape["dispatch"] = Effect.fn(
+    "ThreadManagementService.dispatch",
+  )(function* (command) {
+    let effectiveCommand = command;
+    // BEGIN LILBOT-HOOK: bot-fresh-session-dispatch
+    if (
+      command.type === "message.dispatch" &&
+      command.freshContext !== true &&
+      Option.isSome(botPlatformHooksOption) &&
+      (yield* botPlatformHooksOption.value
+        .consumePendingFreshContext(command.threadId)
+        .pipe(Effect.orElseSucceed(() => false)))
+    ) {
+      const dispatchMode =
+        command.dispatchMode.type === "steer_active" ||
+        command.dispatchMode.type === "restart_active"
+          ? { type: "queue_after_active" as const }
+          : command.dispatchMode;
+      effectiveCommand = { ...command, freshContext: true, dispatchMode };
+    }
+    // END LILBOT-HOOK
+    yield* ensureCommandTranscripts(effectiveCommand);
+    yield* assertDispatchTargetEnabled(effectiveCommand);
+    return yield* orchestrator.dispatch(effectiveCommand);
+  });
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
     input,

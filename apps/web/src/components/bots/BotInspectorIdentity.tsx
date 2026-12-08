@@ -28,6 +28,7 @@ function BotQuickEdit({
   const [instructions, setInstructions] = useState(bot.instructions);
   const [avatar, setAvatar] = useState(bot.avatar);
   const [modelSelection, setModelSelection] = useState(bot.modelSelection);
+  const [coderModelSelection, setCoderModelSelection] = useState(bot.coderModelSelection ?? null);
   const [loopModelSelection, setLoopModelSelection] = useState(bot.loopModelSelection ?? null);
   const [busy, setBusy] = useState(false);
   const update = useAtomCommand(botPlatformEnvironment.botsUpdate);
@@ -45,6 +46,7 @@ function BotQuickEdit({
         instructions,
         avatar,
         modelSelection,
+        coderModelSelection,
         loopModelSelection,
       },
     });
@@ -85,6 +87,16 @@ function BotQuickEdit({
           value={modelSelection}
           onChange={setModelSelection}
           ariaLabel={"Default engine"}
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <Label>Coder / worker engine</Label>
+        <BotModelSelect
+          environmentId={environmentId}
+          value={coderModelSelection}
+          onChange={setCoderModelSelection}
+          defaultLabel={"Same as default engine"}
+          ariaLabel={"Coder engine"}
         />
       </div>
       <div className="flex flex-col gap-1">
@@ -152,11 +164,17 @@ export function BotInspectorIdentity({
           {bot.description.length > 0 ? (
             <span className="truncate text-xs text-muted-foreground">{bot.description}</span>
           ) : null}
-          {bot.modelSelection !== null ? (
+          {bot.modelSelection !== null ||
+          bot.coderModelSelection !== null ||
+          bot.loopModelSelection !== null ? (
             <span className="truncate font-mono text-2xs text-muted-foreground">
-              {bot.loopModelSelection
-                ? `${bot.modelSelection.model} · loops: ${bot.loopModelSelection.model}`
-                : bot.modelSelection.model}
+              {[
+                bot.modelSelection?.model,
+                bot.coderModelSelection ? `workers: ${bot.coderModelSelection.model}` : null,
+                bot.loopModelSelection ? `loops: ${bot.loopModelSelection.model}` : null,
+              ]
+                .filter((part): part is string => part !== null && part !== undefined)
+                .join(" · ")}
             </span>
           ) : null}
         </div>

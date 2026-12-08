@@ -60,7 +60,7 @@ describe("evaluateAutonomyDecision", () => {
     assert.isFalse(result.autoExecute);
   });
 
-  it("in co-pilot auto-executes only auto-allowed low-risk classes", () => {
+  it("in co-pilot auto-executes auto-allowed low- and medium-risk classes", () => {
     const allowed = evaluateAutonomyDecision({
       policy: makePolicy({ level: "co-pilot", autoAllowedClasses: ["web.search"] }),
       actionClass: "Web.Search",
@@ -73,7 +73,7 @@ describe("evaluateAutonomyDecision", () => {
       actionClass: "web.search",
       risk: "medium",
     });
-    assert.isFalse(mediumRisk.autoExecute);
+    assert.isTrue(mediumRisk.autoExecute);
 
     const unlisted = evaluateAutonomyDecision({
       policy: makePolicy({ level: "co-pilot", autoAllowedClasses: ["web.search"] }),

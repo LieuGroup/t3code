@@ -732,26 +732,26 @@ describe("BotPlatform server integration", () => {
     ]);
     assert.isTrue(allEnabled.ok);
     if (allEnabled.ok) {
-      assert.strictEqual(allEnabled.modelSelection.instanceId, "claudeAgent");
+      assert.strictEqual(allEnabled.modelSelection.instanceId, "pi");
     }
 
-    const noClaude = resolveBotSessionModelSelection(null, [
+    const noPi = resolveBotSessionModelSelection(null, [
       provider("acpRegistry", ProviderDriverKind.make("acpRegistry"), true, "local-operator"),
-      provider("pi", ProviderDriverKind.make("pi"), true, "hpc/qwen4-35b-a3b"),
+      provider("antigravity", ProviderDriverKind.make("antigravity"), true, "neon-pro"),
+      provider("claudeAgent", ProviderDriverKind.make("claudeAgent"), true, "claude-opus-5-5"),
+    ]);
+    assert.isTrue(noPi.ok);
+    if (noPi.ok) {
+      assert.strictEqual(noPi.modelSelection.instanceId, "claudeAgent");
+    }
+
+    const antigravityAndAcp = resolveBotSessionModelSelection(null, [
+      provider("acpRegistry", ProviderDriverKind.make("acpRegistry"), true, "local-operator"),
       provider("antigravity", ProviderDriverKind.make("antigravity"), true, "neon-pro"),
     ]);
-    assert.isTrue(noClaude.ok);
-    if (noClaude.ok) {
-      assert.strictEqual(noClaude.modelSelection.instanceId, "antigravity");
-    }
-
-    const piAndAcp = resolveBotSessionModelSelection(null, [
-      provider("acpRegistry", ProviderDriverKind.make("acpRegistry"), true, "local-operator"),
-      provider("pi", ProviderDriverKind.make("pi"), true, "hpc/qwen4-35b-a3b"),
-    ]);
-    assert.isTrue(piAndAcp.ok);
-    if (piAndAcp.ok) {
-      assert.strictEqual(piAndAcp.modelSelection.instanceId, "pi");
+    assert.isTrue(antigravityAndAcp.ok);
+    if (antigravityAndAcp.ok) {
+      assert.strictEqual(antigravityAndAcp.modelSelection.instanceId, "antigravity");
     }
 
     const preferredAcp = resolveBotSessionModelSelection(

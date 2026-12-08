@@ -14,7 +14,7 @@ decisions, and operating rules—not file catalogs, field lists, or PR logs.
 - [01 · Custom ACP harness](./01_custom_harness.md) — model vs. harness separation, when a
   standalone thin operator harness is justified, and the local ACP integration contract.
 - [02 · Working rules and model routing](./02_working_rules_and_models.md) — repo rules,
-  concurrency limits, provider/model selection (SWE 2.1, Pi localhost, Neon/Antigravity, Carbon
-  advisor), and reasoning-effort policy.
+  concurrency limits, provider/model selection (Pi DeepSeek local default, SWE 2.1 Devin cloud,
+  Neon/Antigravity, Carbon advisor), and reasoning-effort policy.
 - [Fork maintenance & CI guide](../BOT_FORK_GUIDE.md) — non-negotiable upstream-safety boundaries,
   `LILBOT-HOOK` discipline, merge procedure, and CI guardrails.
