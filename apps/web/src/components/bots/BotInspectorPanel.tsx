@@ -14,15 +14,12 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { Link, useRouter } from "@tanstack/react-router";
-import { LayoutDashboardIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
-import { useRightPanelStore } from "~/rightPanelStore";
 import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { BotAutonomyControls } from "./BotAutonomyControls";
 import { BotDecisionQueue } from "./BotDecisionQueue";
@@ -453,19 +450,7 @@ export function BotInspectorPanel({ threadRef }: { readonly threadRef: ScopedThr
   const settingsSearch = { machine: environmentId };
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto" data-slot="bot-inspector">
-      <InspectorSection
-        title={"Bot"}
-        settingsLink={
-          <Button
-            size="micro"
-            variant="ghost-muted"
-            onClick={() => useRightPanelStore.getState().open(threadRef, "bot-cockpit")}
-          >
-            <LayoutDashboardIcon />
-            Cockpit
-          </Button>
-        }
-      >
+      <InspectorSection title={"Bot"}>
         <BotInspectorIdentity environmentId={environmentId} bot={bot} />
       </InspectorSection>
       <InspectorSection title={"Approvals"}>

@@ -40,6 +40,7 @@ import {
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { stripInlineMarkdown } from "./botSummaryText";
 
 const MAX_RUNS_PER_DAY_CAP = 500;
 const MAX_PROTECTED_DOMAIN_CHARS = 64;
@@ -48,16 +49,6 @@ const expandedStateByBotId = new Map<string, boolean>();
 const DEFAULT_PROTECTED_DOMAIN_SET = new Set(
   DEFAULT_BOT_PROTECTED_DOMAINS.map((domain) => domain.trim().toLowerCase()),
 );
-
-function stripInlineMarkdown(text: string): string {
-  return text
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/__([^_]+)__/g, "$1")
-    .replace(/^#+\s*/gm, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
 
 const LEVEL_OPTIONS: ReadonlyArray<{
   readonly value: BotAutonomyLevel;

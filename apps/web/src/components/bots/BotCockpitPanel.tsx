@@ -30,7 +30,6 @@ import { RefreshIcon } from "../ui/refresh-icon";
 import { Spinner } from "../ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { BotAvatar } from "./BotAvatar";
 import { BotDecisionQueue } from "./BotDecisionQueue";
 import {
   buildCockpitStateMessage,
@@ -264,24 +263,13 @@ export function BotCockpitPanel({
     >
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <BotAvatar avatar={bot.avatar} size="sm" primary={bot.isPrimary} />
-          <span className="truncate text-sm font-medium text-foreground">{bot.name}</span>
-          {hasApp ? (
-            <>
-              <Badge variant="success" size="sm">
-                Live
-              </Badge>
-              {updatedLabel ? (
-                <span className="hidden truncate text-2xs text-muted-foreground sm:inline">
-                  {updatedLabel}
-                </span>
-              ) : null}
-            </>
-          ) : (
-            <Badge variant="secondary" size="sm">
-              No cockpit
-            </Badge>
-          )}
+          <span className="truncate text-xs text-muted-foreground">
+            {hasApp
+              ? updatedLabel !== null
+                ? `Live · ${updatedLabel}`
+                : "Live"
+              : "No cockpit yet"}
+          </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
