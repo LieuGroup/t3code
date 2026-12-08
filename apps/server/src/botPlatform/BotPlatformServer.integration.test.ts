@@ -283,7 +283,11 @@ describe("BotPlatform server integration", () => {
         assert.strictEqual(listReply.status, 200);
         const tools = (listReply.body as { result: { tools: Array<{ name: string }> } }).result
           .tools;
-        assert.strictEqual(tools.length, 13);
+        assert.strictEqual(tools.length, 14);
+        assert.include(
+          tools.map((tool) => tool.name),
+          "bot_memory_patch",
+        );
         assert.include(
           tools.map((tool) => tool.name),
           "bot_service_search",

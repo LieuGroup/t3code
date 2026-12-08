@@ -5,6 +5,7 @@ import {
   ProjectId,
   ThreadId,
   type BotGetMainConversationInput,
+  type BotHistorySource,
   type BotListSessionsInput,
   type BotListSessionsResult,
   type BotMainConversation,
@@ -107,8 +108,32 @@ export interface BotIndexHistoryTurnInput {
   readonly sessionId: BotSessionId;
   readonly botId: BotId;
   readonly role: BotHistoryRole;
+  readonly source?: BotHistorySource | undefined;
   readonly text: string;
   readonly occurredAt: string;
+}
+
+export interface BotReadHistoryWindowInput {
+  readonly botId: BotId;
+  readonly sessionId: BotSessionId;
+  readonly aroundEntryId?: number | undefined;
+  readonly window?: number | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface BotHistoryWindowEntry {
+  readonly entryId: number;
+  readonly role: BotHistoryRole;
+  readonly source: BotHistorySource;
+  readonly text: string;
+  readonly truncated: boolean;
+  readonly occurredAt: string;
+}
+
+export interface BotReadHistoryWindowResult {
+  readonly session: BotSession;
+  readonly mode: "scroll" | "read";
+  readonly entries: ReadonlyArray<BotHistoryWindowEntry>;
 }
 
 export class BotSessionService extends Context.Service<
@@ -141,6 +166,9 @@ export class BotSessionService extends Context.Service<
     readonly searchHistory: (
       input: BotSearchHistoryInput,
     ) => Effect.Effect<BotSearchHistoryResult, BotSessionError>;
+    readonly readHistoryWindow: (
+      input: BotReadHistoryWindowInput,
+    ) => Effect.Effect<BotReadHistoryWindowResult, BotSessionError>;
   }
 >()("@t3tools/bot-core/sessions/BotSessionService") {}
 
@@ -158,10 +186,31 @@ interface BotSessionRow {
 }
 
 interface BotSearchRow extends BotSessionRow {
+  readonly entry_id: number;
+  readonly entry_role: BotHistoryRole;
+  readonly entry_source: string | null;
   readonly excerpt: string;
   readonly hit_occurred_at: string;
   readonly rank: number;
 }
+
+interface BotHistoryEntryRow {
+  readonly id: number;
+  readonly role: BotHistoryRole;
+  readonly source: string | null;
+  readonly text: string;
+  readonly occurred_at: string;
+}
+
+const HISTORY_READ_MAX_CHARS = 2_000;
+
+const normalizeHistorySource = (value: string | null | undefined): BotHistorySource =>
+  value === "routine" || value === "worker" ? value : "interactive";
+
+const capHistoryText = (text: string): { readonly text: string; readonly truncated: boolean } =>
+  text.length > HISTORY_READ_MAX_CHARS
+    ? { text: `${text.slice(0, HISTORY_READ_MAX_CHARS)}… [truncated]`, truncated: true }
+    : { text, truncated: false };
 
 const decodeBotSession = Schema.decodeUnknownEffect(BotSession);
 
@@ -471,9 +520,10 @@ const make = Effect.gen(function* () {
         });
       }
       if (row.kind === "review") return;
+      const source = input.source ?? "interactive";
       yield* sql`
-      INSERT INTO bot_history_entries (session_id, bot_id, role, text, occurred_at)
-      VALUES (${input.sessionId}, ${input.botId}, ${input.role}, ${input.text}, ${input.occurredAt})
+      INSERT INTO bot_history_entries (session_id, bot_id, role, source, text, occurred_at)
+      VALUES (${input.sessionId}, ${input.botId}, ${input.role}, ${source}, ${input.text}, ${input.occurredAt})
     `;
     },
     (effect, input) => effect.pipe(mapStorageErrors("indexHistoryTurn", input.sessionId)),
@@ -495,6 +545,8 @@ const make = Effect.gen(function* () {
         filters.push(sql`sessions.project_id = ${input.projectId}`);
       }
       const limit = input.limit ?? 50;
+      // Demote routine/cron transcripts below interactive chats so recurring loops never drown out
+      // direct user conversations ("recall blindness").
       const rows = yield* sql<BotSearchRow>`
       SELECT
         sessions.id,
@@ -506,6 +558,9 @@ const make = Effect.gen(function* () {
         sessions.started_at,
         sessions.ended_at,
         sessions.end_reason,
+        entries.id AS entry_id,
+        entries.role AS entry_role,
+        entries.source AS entry_source,
         COALESCE(snippet(bot_history_fts, 0, '', '', '…', 18), substr(entries.text, 1, 160)) AS excerpt,
         entries.occurred_at AS hit_occurred_at,
         bm25(bot_history_fts) AS rank
@@ -514,7 +569,7 @@ const make = Effect.gen(function* () {
       JOIN bot_sessions AS sessions ON sessions.id = entries.session_id
       WHERE bot_history_fts MATCH ${matchQuery}
         AND ${sql.and(filters)}
-      ORDER BY rank ASC, hit_occurred_at DESC, sessions.id ASC
+      ORDER BY CASE WHEN entries.source = 'routine' THEN 1 ELSE 0 END ASC, rank ASC, hit_occurred_at DESC, sessions.id ASC
       LIMIT ${limit}
     `;
       const hits = yield* Effect.forEach(rows, (row) =>
@@ -522,11 +577,89 @@ const make = Effect.gen(function* () {
           session,
           excerpt: row.excerpt,
           occurredAt: row.hit_occurred_at,
+          entryId: row.entry_id,
+          role: row.entry_role,
+          source: normalizeHistorySource(row.entry_source),
         })),
       );
       return { hits };
     },
     mapStorageErrors("searchHistory", null),
+  );
+
+  const readHistoryWindow: BotSessionService["Service"]["readHistoryWindow"] = Effect.fn(
+    "BotSessionService.readHistoryWindow",
+  )(
+    function* (input: BotReadHistoryWindowInput) {
+      const sessionRow = yield* requireSessionRow(input.sessionId);
+      if (sessionRow.bot_id !== input.botId) {
+        return yield* new BotSessionBotMismatchError({
+          sessionId: input.sessionId,
+          botId: input.botId,
+        });
+      }
+      if (sessionRow.kind === "review") {
+        return yield* new BotSessionNotFoundError({ sessionId: input.sessionId });
+      }
+      const session = yield* decodeSessionRow(sessionRow);
+      if (input.aroundEntryId !== undefined) {
+        const halfWindow = Math.min(Math.max(input.window ?? 4, 1), 15);
+        const beforeRows = yield* sql<BotHistoryEntryRow>`
+          SELECT id, role, source, text, occurred_at
+          FROM bot_history_entries
+          WHERE session_id = ${input.sessionId} AND id <= ${input.aroundEntryId}
+          ORDER BY id DESC
+          LIMIT ${halfWindow + 1}
+        `;
+        const afterRows = yield* sql<BotHistoryEntryRow>`
+          SELECT id, role, source, text, occurred_at
+          FROM bot_history_entries
+          WHERE session_id = ${input.sessionId} AND id > ${input.aroundEntryId}
+          ORDER BY id ASC
+          LIMIT ${halfWindow}
+        `;
+        const combined = [...beforeRows.toReversed(), ...afterRows];
+        return {
+          session,
+          mode: "scroll" as const,
+          entries: combined.map((row) => {
+            const capped = capHistoryText(row.text);
+            return {
+              entryId: row.id,
+              role: row.role,
+              source: normalizeHistorySource(row.source),
+              text: capped.text,
+              truncated: capped.truncated,
+              occurredAt: row.occurred_at,
+            };
+          }),
+        };
+      }
+      const limit = Math.min(Math.max(input.limit ?? 12, 1), 30);
+      const rows = yield* sql<BotHistoryEntryRow>`
+        SELECT id, role, source, text, occurred_at
+        FROM bot_history_entries
+        WHERE session_id = ${input.sessionId}
+        ORDER BY id DESC
+        LIMIT ${limit}
+      `;
+      return {
+        session,
+        mode: "read" as const,
+        entries: rows.toReversed().map((row) => {
+          const capped = capHistoryText(row.text);
+          return {
+            entryId: row.id,
+            role: row.role,
+            source: normalizeHistorySource(row.source),
+            text: capped.text,
+            truncated: capped.truncated,
+            occurredAt: row.occurred_at,
+          };
+        }),
+      };
+    },
+    (effect, input) => effect.pipe(mapStorageErrors("readHistoryWindow", input.sessionId)),
   );
 
   return BotSessionService.of({
@@ -539,6 +672,7 @@ const make = Effect.gen(function* () {
     listSessions,
     indexHistoryTurn,
     searchHistory,
+    readHistoryWindow,
   });
 });
 

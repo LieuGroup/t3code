@@ -2906,9 +2906,19 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+      // BEGIN LILBOT-HOOK: turn-memory-context
+      const isBotThread =
+        Option.isSome(botPlatformHooksOption) &&
+        Option.isSome(
+          yield* botPlatformHooksOption.value
+            .sessionForThread(projection.thread.id)
+            .pipe(Effect.orElseSucceed(() => Option.none())),
+        );
+      // END LILBOT-HOOK
+      const deliverySession =
+        carriesPendingContext || isBotThread
+          ? makeDeliverySession(session, startWithHandoffs)
+          : session;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,

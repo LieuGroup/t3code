@@ -40,7 +40,7 @@ export function BotMemoryPanel(props: {
     botPlatformEnvironment.memoryList({
       environmentId: props.environmentId,
       input: {
-        ...(props.botId === null ? {} : { botId: props.botId }),
+        ...(props.botId === null ? {} : { visibleToBotId: props.botId }),
         limit: MEMORY_LIST_LIMIT,
       },
     }),

@@ -144,11 +144,11 @@ describe("BotMemoryReviewExecutor", () => {
       ),
     );
     assert.deepStrictEqual(selected, [
+      { instanceId: ProviderInstanceId.make("pi"), model: "hpc-deepseek/deepseek-v4.1-flash" },
+      { instanceId: ProviderInstanceId.make("pi"), model: "hpc/qwen4-35b-a3b" },
       { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-5-5" },
       { instanceId: ProviderInstanceId.make("antigravity"), model: "gemini-4-carbon" },
       { instanceId: ProviderInstanceId.make("antigravity"), model: "gemini-4-neon" },
-      { instanceId: ProviderInstanceId.make("pi"), model: "hpc-deepseek/deepseek-v4.1-flash" },
-      { instanceId: ProviderInstanceId.make("pi"), model: "hpc/qwen4-35b-a3b" },
     ]);
   });
 
@@ -176,7 +176,10 @@ describe("BotMemoryReviewExecutor", () => {
           modelSelection: null,
         }),
       ).pipe(Effect.provide(layer));
-      assert.strictEqual(result, '{"add":[],"update":[],"forget":[]}');
+      assert.deepStrictEqual(result, {
+        output: '{"add":[],"update":[],"forget":[]}',
+        modelSelection: DEFAULT_BOT_MEMORY_REVIEW_MODEL,
+      });
       assert.deepStrictEqual(attempted, ["claudeAgent:claude-haiku-5-5"]);
     }),
   );
@@ -230,9 +233,15 @@ describe("BotMemoryReviewExecutor", () => {
         }),
       ).pipe(Effect.provide(layer));
 
-      assert.strictEqual(result, '{"add":[],"update":[],"forget":[]}');
+      assert.deepStrictEqual(result, {
+        output: '{"add":[],"update":[],"forget":[]}',
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("antigravity"),
+          model: "gemini-4-carbon",
+        },
+      });
       assert.deepStrictEqual(attempted, [
-        "claudeAgent:claude-haiku-5-5",
+        "pi:hpc-deepseek/deepseek-v4.1-flash",
         "antigravity:gemini-4-carbon",
       ]);
     }),

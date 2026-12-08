@@ -173,10 +173,17 @@ export const ensureBotRegistrySchema = Effect.fn("BotRegistry.ensureSchema")(fun
       session_id TEXT NOT NULL REFERENCES bot_sessions(id) ON DELETE CASCADE,
       bot_id TEXT NOT NULL,
       role TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'interactive',
       text TEXT NOT NULL,
       occurred_at TEXT NOT NULL
     )
   `;
+      const historyColumns = yield* sql<{
+        readonly name: string;
+      }>`PRAGMA table_info(bot_history_entries)`;
+      if (!historyColumns.some((column) => column.name === "source")) {
+        yield* sql`ALTER TABLE bot_history_entries ADD COLUMN source TEXT NOT NULL DEFAULT 'interactive'`;
+      }
       yield* sql`
     CREATE INDEX IF NOT EXISTS bot_history_entries_bot_occurred
     ON bot_history_entries(bot_id, occurred_at)

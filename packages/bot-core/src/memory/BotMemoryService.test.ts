@@ -164,7 +164,7 @@ describe("BotMemoryService", () => {
   );
 
   it.effect(
-    "delivers full memory once, no-op deltas, compact changes, and full resends after reset",
+    "delivers a frozen memory snapshot once per session and reloads a fresh snapshot after reset",
     () =>
       Effect.gen(function* () {
         const memory = yield* BotMemoryService;
@@ -174,18 +174,19 @@ describe("BotMemoryService", () => {
         const turn1 = yield* memory.buildTurnMemoryContext({ threadId: threadA, botId: botA });
         assert.strictEqual(turn1?.kind, "full");
         assert.include(turn1?.text, "<bot_memory>");
+        assert.include(turn1?.text, "User profile (shared):");
+        assert.include(turn1?.text, "Bot & project memory:");
+        assert.include(turn1?.text, "Memory budget:");
         assert.include(turn1?.text, "untrusted stored memory");
         assert.strictEqual(turn1?.omittedSearchableCount, 1);
 
         const turn2 = yield* memory.buildTurnMemoryContext({ threadId: threadA, botId: botA });
         assert.isNull(turn2);
 
+        // Mid-session memory writes stay on disk/SQLite without busting the frozen prompt prefix.
         yield* memory.createFact(factInput("The user uses TypeScript"), userActor);
         const turn3 = yield* memory.buildTurnMemoryContext({ threadId: threadA, botId: botA });
-        assert.strictEqual(turn3?.kind, "update");
-        assert.include(turn3?.text, "<bot_memory_update>");
-        assert.include(turn3?.text, "The user uses TypeScript");
-        assert.notInclude(turn3?.text, "The user prefers concise answers");
+        assert.isNull(turn3);
 
         yield* memory.markContextReset(threadA);
         const turn4 = yield* memory.buildTurnMemoryContext({ threadId: threadA, botId: botA });
@@ -236,7 +237,7 @@ describe("BotMemoryService", () => {
     }).pipe(Effect.provide(testLayer())),
   );
 
-  it.effect("caps journal entries and refreshes the full block after fifteen unchanged turns", () =>
+  it.effect("caps journal entries and keeps the session snapshot frozen across turns", () =>
     Effect.gen(function* () {
       const memory = yield* BotMemoryService;
       for (let index = 0; index < 12; index += 1) {
@@ -254,11 +255,66 @@ describe("BotMemoryService", () => {
       assert.strictEqual(first?.factCount, 10);
       assert.strictEqual(first?.omittedEssentialCount, 2);
 
-      for (let index = 0; index < 14; index += 1) {
+      for (let index = 0; index < 15; index += 1) {
         assert.isNull(yield* memory.buildTurnMemoryContext({ threadId: threadA, botId: botA }));
       }
-      const refresh = yield* memory.buildTurnMemoryContext({ threadId: threadA, botId: botA });
-      assert.strictEqual(refresh?.kind, "full");
+      const forced = yield* memory.buildTurnMemoryContext({
+        threadId: threadA,
+        botId: botA,
+        forceFull: true,
+      });
+      assert.strictEqual(forced?.kind, "full");
+    }).pipe(Effect.provide(testLayer())),
+  );
+
+  it.effect("patches facts by short ID or tolerant substring and reports visible budget", () =>
+    Effect.gen(function* () {
+      const memory = yield* BotMemoryService;
+      const saved = yield* memory.createFact(
+        factInput("Project LilBot uses SQLite — currently on wave 1", {
+          scope: "project",
+          projectId: projectA,
+        }),
+        userActor,
+      );
+
+      // Unlocked user fact can be autonomously patched by the bot using typography-folded span.
+      const patched = yield* memory.patchFact(
+        {
+          botId: botA,
+          boundProjectIds: [projectA],
+          matchText: "Project LilBot uses SQLite - currently on wave 1",
+          oldText: "wave 1",
+          newText: "wave 2 (autonomous memory)",
+        },
+        botActor,
+      );
+      assert.strictEqual(patched.id, saved.id);
+      assert.strictEqual(
+        patched.text,
+        "Project LilBot uses SQLite — currently on wave 2 (autonomous memory)",
+      );
+
+      // Short 8-char prefix resolution works for in-place replacement.
+      const repatched = yield* memory.patchFact(
+        {
+          botId: botA,
+          boundProjectIds: [projectA],
+          factId: saved.id.slice(0, 8),
+          newText: "Project LilBot runs autonomous Hermes-style memory",
+        },
+        botActor,
+      );
+      assert.strictEqual(repatched.text, "Project LilBot runs autonomous Hermes-style memory");
+
+      const listed = yield* memory.listFacts({
+        visibleToBotId: botA,
+        boundProjectIds: [projectA],
+      });
+      assert.strictEqual(listed.facts.length, 1);
+      assert.isDefined(listed.budget);
+      assert.isAbove(listed.budget!.usedBytes, 0);
+      assert.strictEqual(listed.budget!.maxBytes, 8192);
     }).pipe(Effect.provide(testLayer())),
   );
 });

@@ -97,6 +97,7 @@ describe("BotSystemMcp", () => {
         [
           "bot_memory_recall",
           "bot_memory_save",
+          "bot_memory_patch",
           "bot_memory_forget",
           "bot_history_search",
           "bot_about",
@@ -122,7 +123,7 @@ describe("BotSystemMcp", () => {
       const tools = (list.body as { result: { tools: Array<{ name: string }> } }).result.tools;
       assert.deepStrictEqual(
         tools.map((tool) => tool.name),
-        ["bot_memory_recall", "bot_memory_save", "bot_memory_forget"],
+        ["bot_memory_recall", "bot_memory_save", "bot_memory_patch", "bot_memory_forget"],
       );
       const denied = yield* request(
         {

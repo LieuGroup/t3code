@@ -291,4 +291,74 @@ describe("BotSessionService", () => {
       }),
     ),
   );
+
+  it.effect(
+    "demotes routine history below interactive chats and supports scroll/read windows",
+    () =>
+      withTempServices(
+        Effect.gen(function* () {
+          const registry = yield* BotRegistryService.BotRegistryService;
+          const sessions = yield* BotSessionService.BotSessionService;
+          const bot = (yield* registry.createBot({ name: "Scroller" })).bot;
+          const main = yield* sessions.startNewSession({
+            botId: bot.id,
+            threadId: ThreadId.make("scroll-main"),
+          });
+
+          yield* sessions.indexHistoryTurn({
+            sessionId: main.session.id,
+            botId: bot.id,
+            role: "assistant",
+            source: "routine",
+            text: "Daily sync sync sync upstream sync check: 0 commits.",
+            occurredAt: "2026-01-02T00:00:00.000Z",
+          });
+          yield* sessions.indexHistoryTurn({
+            sessionId: main.session.id,
+            botId: bot.id,
+            role: "user",
+            source: "interactive",
+            text: "Let's discuss the upstream sync architecture.",
+            occurredAt: "2026-01-01T00:00:00.000Z",
+          });
+          yield* sessions.indexHistoryTurn({
+            sessionId: main.session.id,
+            botId: bot.id,
+            role: "assistant",
+            source: "interactive",
+            text: "A".repeat(2_500),
+            occurredAt: "2026-01-01T00:01:00.000Z",
+          });
+
+          const discovered = yield* sessions.searchHistory({
+            botId: bot.id,
+            query: "upstream sync",
+          });
+          assert.strictEqual(discovered.hits.length, 2);
+          assert.strictEqual(discovered.hits[0]?.source, "interactive");
+          assert.strictEqual(discovered.hits[1]?.source, "routine");
+          const anchorId = discovered.hits[0]?.entryId;
+          assert.isDefined(anchorId);
+
+          const scrolled = yield* sessions.readHistoryWindow({
+            botId: bot.id,
+            sessionId: main.session.id,
+            aroundEntryId: anchorId!,
+            window: 1,
+          });
+          assert.strictEqual(scrolled.mode, "scroll");
+          assert.strictEqual(scrolled.entries.length, 3);
+          assert.isTrue(scrolled.entries[2]?.truncated);
+          assert.isAtMost(scrolled.entries[2]?.text.length ?? 0, 2_020);
+
+          const read = yield* sessions.readHistoryWindow({
+            botId: bot.id,
+            sessionId: main.session.id,
+            limit: 2,
+          });
+          assert.strictEqual(read.mode, "read");
+          assert.strictEqual(read.entries.length, 2);
+        }),
+      ),
+  );
 });

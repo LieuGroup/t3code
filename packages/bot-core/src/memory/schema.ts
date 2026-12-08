@@ -90,6 +90,17 @@ const statements = [
     ON bot_memory_review_queue (status, bot_id, next_retry_at, occurred_at)`,
   `CREATE INDEX IF NOT EXISTS bot_memory_review_queue_thread_idx
     ON bot_memory_review_queue (bot_id, thread_id, status, occurred_at)`,
+  `CREATE TABLE IF NOT EXISTS bot_memory_review_status (
+    bot_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('done', 'empty', 'disabled', 'retry-scheduled', 'failed')),
+    model_selection_json TEXT,
+    claimed_turns INTEGER NOT NULL DEFAULT 0 CHECK (claimed_turns >= 0),
+    applied_add_count INTEGER NOT NULL DEFAULT 0 CHECK (applied_add_count >= 0),
+    applied_update_count INTEGER NOT NULL DEFAULT 0 CHECK (applied_update_count >= 0),
+    applied_forget_count INTEGER NOT NULL DEFAULT 0 CHECK (applied_forget_count >= 0),
+    error TEXT,
+    finished_at TEXT NOT NULL
+  )`,
 ] as const;
 
 /** Creates the bot memory tables. Safe to run at every service construction and after restarts. */

@@ -23,10 +23,11 @@ export const DEFAULT_BOT_MEMORY_REVIEW_MODEL: ModelSelection = {
 
 const ALLOWED_FALLBACK_DRIVERS = new Set(["claudeAgent", "antigravity", "pi"]);
 
+// Prefer local zero-marginal-cost Pi models first, then Claude Code, then Antigravity.
 const DRIVER_RANK: Readonly<Record<string, number>> = {
-  claudeAgent: 0,
-  antigravity: 1,
-  pi: 2,
+  pi: 0,
+  claudeAgent: 1,
+  antigravity: 2,
 };
 
 const FAST_MODEL_TOKEN = /(?:^|[-_/])(haiku|flash|mini|lite)(?:$|[-_/])/;
@@ -44,15 +45,43 @@ const modelCostRank = (slug: string): number => {
 const selectionKey = (selection: ModelSelection): string =>
   `${selection.instanceId}\u0000${selection.model}`;
 
+// `TextGeneration.generateTranscriptionPostProcessing` validates `{"transcription": string}`
+// across all providers. Wrap the review prompt so models emit the memory operations JSON string
+// inside that exact envelope without touching upstream text-generation schemas.
+export const wrapMemoryReviewPromptForEnvelope = (prompt: string): string =>
+  [
+    prompt,
+    "",
+    "IMPORTANT OUTPUT ENVELOPE:",
+    'Return ONLY a single JSON object matching {"transcription": "<escaped JSON string>"} with no markdown fences.',
+    'The value of "transcription" MUST be a JSON-encoded string containing ONLY the minified review operations object {"add":[...],"update":[...],"forget":[...]}.',
+    'Example: {"transcription":"{\\"add\\":[],\\"update\\":[],\\"forget\\":[]}"}',
+  ].join("\n");
+
+const sanitizeExecutorError = (cause: unknown): string => {
+  if (
+    typeof cause === "object" &&
+    cause !== null &&
+    "detail" in cause &&
+    typeof (cause as { readonly detail?: unknown }).detail === "string"
+  ) {
+    return (cause as { readonly detail: string }).detail.slice(0, 200);
+  }
+  if (cause instanceof Error && cause.message.trim().length > 0) {
+    return cause.message.trim().slice(0, 200);
+  }
+  return "No eligible review model succeeded.";
+};
+
 /**
- * Picks non-Codex fallback models from healthy, text-generation-capable provider snapshots.
- * Excludes Codex strictly per fork policy and omits the already-attempted primary selection.
+ * Picks non-Codex review models from healthy, text-generation-capable provider snapshots.
+ * Excludes Codex strictly per fork policy and omits any already-attempted primary selection.
  */
 export const selectFallbackReviewModels = (input: {
-  readonly primary: ModelSelection;
+  readonly primary: ModelSelection | null;
   readonly snapshots: ReadonlyArray<ServerProvider>;
 }): ReadonlyArray<ModelSelection> => {
-  const seen = new Set<string>([selectionKey(input.primary)]);
+  const seen = new Set<string>(input.primary === null ? [] : [selectionKey(input.primary)]);
   const candidates: Array<{
     readonly selection: ModelSelection;
     readonly driverRank: number;
@@ -124,38 +153,51 @@ export const layerReviewExecutor = Layer.effect(
           return yield* new BotMemoryReviewer.BotMemoryReviewExecutorError({
             botId: input.botId,
             transient: true,
+            detail: "Text generation service is unavailable.",
           });
         }
 
-        const primary = input.modelSelection ?? DEFAULT_BOT_MEMORY_REVIEW_MODEL;
+        const envelopedPrompt = wrapMemoryReviewPromptForEnvelope(input.prompt);
         const attempt = (modelSelection: ModelSelection) =>
           textGenerationOption.value
             .generateTranscriptionPostProcessing({
               cwd: config.stateDir,
-              prompt: input.prompt,
+              prompt: envelopedPrompt,
               modelSelection,
             })
             .pipe(Effect.map((result) => result.transcription));
 
-        const primaryResult = yield* Effect.result(attempt(primary));
-        if (Result.isSuccess(primaryResult)) {
-          return primaryResult.success;
-        }
-
-        let lastCause: unknown = primaryResult.failure;
         const snapshots = yield* loadSnapshots();
-        const fallbacks = selectFallbackReviewModels({ primary, snapshots });
-        for (const fallback of fallbacks) {
-          const fallbackResult = yield* Effect.result(attempt(fallback));
-          if (Result.isSuccess(fallbackResult)) {
-            return fallbackResult.success;
+        const candidates: ReadonlyArray<ModelSelection> =
+          input.modelSelection !== null
+            ? [
+                input.modelSelection,
+                ...selectFallbackReviewModels({ primary: input.modelSelection, snapshots }),
+              ]
+            : (() => {
+                const discovered = selectFallbackReviewModels({ primary: null, snapshots });
+                return discovered.length > 0 ? discovered : [DEFAULT_BOT_MEMORY_REVIEW_MODEL];
+              })();
+
+        let lastCause: unknown = undefined;
+        let lastSelection: ModelSelection | null = null;
+        for (const candidate of candidates) {
+          lastSelection = candidate;
+          const result = yield* Effect.result(attempt(candidate));
+          if (Result.isSuccess(result)) {
+            return {
+              output: result.success,
+              modelSelection: candidate,
+            };
           }
-          lastCause = fallbackResult.failure;
+          lastCause = result.failure;
         }
 
         return yield* new BotMemoryReviewer.BotMemoryReviewExecutorError({
           botId: input.botId,
           transient: true,
+          detail: sanitizeExecutorError(lastCause),
+          modelSelection: lastSelection,
           cause: lastCause,
         });
       }),

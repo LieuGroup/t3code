@@ -5,6 +5,7 @@ import {
   isProviderAvailable,
   ProjectId,
   ProviderInstanceId,
+  type BotId,
   type BotPlatformPushEvent,
   type BotPlatformRpcSchemas,
   type BotTrigger,
@@ -16,6 +17,7 @@ import {
   BotPlatformEventBus,
   BotWorkspaceContextRegistry,
   makeBotSystemMcpRuntime,
+  syncWorkspaceMemoryMirror,
 } from "@t3tools/bot-core/server/BotPlatformShared";
 import * as BotCockpitServiceModule from "@t3tools/bot-core/cockpit/BotCockpitService";
 import * as BotDecisionServiceModule from "@t3tools/bot-core/decisions/BotDecisionService";
@@ -29,7 +31,9 @@ import * as BotUsageLogServiceModule from "@t3tools/bot-core/telemetry/BotUsageL
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -395,6 +399,36 @@ export const layer = Layer.effect(
     const mcpSessionsOption = yield* Effect.serviceOption(McpSessionRegistry.McpSessionRegistry);
     const workspaceContextRegistryOption = yield* Effect.serviceOption(BotWorkspaceContextRegistry);
     const usageLogOption = yield* Effect.serviceOption(BotUsageLogServiceModule.BotUsageLogService);
+    const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const pathOption = yield* Effect.serviceOption(Path.Path);
+    const fileSystem = fileSystemOption._tag === "Some" ? fileSystemOption.value : undefined;
+    const path = pathOption._tag === "Some" ? pathOption.value : undefined;
+    const syncMirrorForBot = (botId: BotId) =>
+      syncWorkspaceMemoryMirror({
+        botId,
+        registry,
+        memory,
+        fileSystem,
+        path,
+      });
+    const syncMirrorForFact = (fact: { readonly botId: BotId | null }) =>
+      fact.botId !== null
+        ? syncMirrorForBot(fact.botId)
+        : registry.listBots().pipe(
+            Effect.flatMap((list) =>
+              Effect.forEach(
+                list.bots.filter((bot) => bot.deletedAt === null),
+                (bot) => syncMirrorForBot(bot.id),
+                { discard: true },
+              ),
+            ),
+            Effect.ignore,
+          );
+    const loadBoundProjectIds = (botId: BotId) =>
+      registry.listProjectBindings({ botId }).pipe(
+        Effect.map((result) => result.bindings.map((binding) => binding.projectId)),
+        Effect.orElseSucceed(() => []),
+      );
     // Telemetry is strictly observational: best-effort writes that never block or fail an RPC.
     const trackUsage = (event: BotUsageRecordItem) =>
       usageLogOption._tag === "Some" ? usageLogOption.value.recordBestEffort(event) : Effect.void;
@@ -437,7 +471,13 @@ export const layer = Layer.effect(
           payload: { count: claimed.length },
         });
       }
-      yield* reviewer.evaluateDueBots(at);
+      const reviewed = yield* reviewer.evaluateDueBots(at);
+      if (reviewed.length > 0) {
+        for (const item of reviewed) {
+          yield* syncMirrorForBot(item.botId);
+        }
+        yield* publish(events, "memoryChanged");
+      }
     }).pipe(Effect.catchCause(() => Effect.void));
     yield* Effect.repeat(tick, Schedule.spaced("30 seconds")).pipe(Effect.forkScoped);
 
@@ -583,7 +623,12 @@ export const layer = Layer.effect(
                     botId: input.botId,
                     threadId: result.endedSession.threadId,
                   })
-                  .pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(serverScope));
+                  .pipe(
+                    Effect.tap(() => syncMirrorForBot(input.botId)),
+                    Effect.tap(() => memoryChanged),
+                    Effect.ignoreCause({ log: true }),
+                    Effect.forkIn(serverScope),
+                  );
               }
               yield* trackUsage({
                 surface: "server",
@@ -689,7 +734,12 @@ export const layer = Layer.effect(
                   botId: input.botId,
                   threadId: result.endedSession.threadId,
                 })
-                .pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(serverScope));
+                .pipe(
+                  Effect.tap(() => syncMirrorForBot(input.botId)),
+                  Effect.tap(() => memoryChanged),
+                  Effect.ignoreCause({ log: true }),
+                  Effect.forkIn(serverScope),
+                );
             }
             yield* trackUsage({
               surface: "server",
@@ -710,10 +760,23 @@ export const layer = Layer.effect(
         ),
       sessionsList: (input) => mapRpcError(sessions.listSessions(input)),
       sessionsSearchHistory: (input) => mapRpcError(sessions.searchHistory(input)),
-      memoryList: (input) => mapRpcError(memory.listFacts(input)),
+      memoryList: (input) =>
+        mapRpcError(
+          Effect.gen(function* () {
+            const boundProjectIds =
+              input.visibleToBotId === undefined
+                ? undefined
+                : yield* loadBoundProjectIds(input.visibleToBotId);
+            return yield* memory.listFacts({
+              ...input,
+              ...(boundProjectIds === undefined ? {} : { boundProjectIds }),
+            });
+          }),
+        ),
       memoryCreate: (input) =>
         mapRpcError(
           memory.createFact(input, userActor).pipe(
+            Effect.tap((fact) => syncMirrorForFact(fact)),
             Effect.map((fact) => ({ fact })),
             Effect.tap(() => memoryChanged),
           ),
@@ -721,6 +784,7 @@ export const layer = Layer.effect(
       memoryUpdate: (input) =>
         mapRpcError(
           memory.updateFact(input, userActor).pipe(
+            Effect.tap((fact) => syncMirrorForFact(fact)),
             Effect.map((fact) => ({ fact })),
             Effect.tap(() => memoryChanged),
           ),
@@ -728,6 +792,7 @@ export const layer = Layer.effect(
       memoryPause: (input) =>
         mapRpcError(
           memory.pauseFact(input, userActor).pipe(
+            Effect.tap((fact) => syncMirrorForFact(fact)),
             Effect.map((fact) => ({ fact })),
             Effect.tap(() => memoryChanged),
           ),
@@ -735,6 +800,7 @@ export const layer = Layer.effect(
       memoryRestore: (input) =>
         mapRpcError(
           memory.restoreFact(input, userActor).pipe(
+            Effect.tap((fact) => syncMirrorForFact(fact)),
             Effect.map((fact) => ({ fact })),
             Effect.tap(() => memoryChanged),
           ),
@@ -742,11 +808,18 @@ export const layer = Layer.effect(
       memoryForget: (input) =>
         mapRpcError(
           memory.forgetFact(input, userActor).pipe(
+            Effect.tap((fact) => syncMirrorForFact(fact)),
             Effect.map((fact) => ({ fact })),
             Effect.tap(() => memoryChanged),
           ),
         ),
-      memoryRecall: (input) => mapRpcError(memory.recallFacts(input)),
+      memoryRecall: (input) =>
+        mapRpcError(
+          Effect.gen(function* () {
+            const boundProjectIds = yield* loadBoundProjectIds(input.botId);
+            return yield* memory.recallFacts({ ...input, boundProjectIds });
+          }),
+        ),
       memoryGetReviewSettings: (input) => mapRpcError(memory.getReviewSettings(input)),
       memorySetReviewSettings: (input) =>
         mapRpcError(memory.setReviewSettings(input).pipe(Effect.tap(() => memoryChanged))),
@@ -1087,6 +1160,8 @@ export const layer = Layer.effect(
         events,
         workContext: t3AppBridge.workContext,
         ...(usageLogOption._tag === "Some" ? { usageLog: usageLogOption.value } : {}),
+        ...(fileSystem === undefined ? {} : { fileSystem }),
+        ...(path === undefined ? {} : { path }),
       }),
       t3AppBridge,
     });

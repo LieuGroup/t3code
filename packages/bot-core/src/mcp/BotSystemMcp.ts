@@ -61,14 +61,31 @@ export interface BotSystemMcpRuntime {
     readonly text: string;
     readonly kind?: string | undefined;
     readonly scope?: string | undefined;
+    readonly tier?: string | undefined;
+    readonly projectId?: string | undefined;
+  }) => RuntimeEffect;
+  readonly memoryPatch?: (input: {
+    readonly botId: BotId;
+    readonly factId?: string | undefined;
+    readonly matchText?: string | undefined;
+    readonly oldText?: string | undefined;
+    readonly newText: string;
+    readonly kind?: string | undefined;
+    readonly scope?: string | undefined;
+    readonly tier?: string | undefined;
+    readonly projectId?: string | undefined;
   }) => RuntimeEffect;
   readonly memoryForget: (input: {
     readonly botId: BotId;
-    readonly factId: string;
+    readonly factId?: string | undefined;
+    readonly matchText?: string | undefined;
   }) => RuntimeEffect;
   readonly historySearch: (input: {
     readonly botId: BotId;
-    readonly query: string;
+    readonly query?: string | undefined;
+    readonly sessionId?: string | undefined;
+    readonly aroundEntryId?: number | undefined;
+    readonly window?: number | undefined;
     readonly limit?: number | undefined;
   }) => RuntimeEffect;
   readonly about: (input: { readonly botId: BotId }) => RuntimeEffect;
@@ -190,25 +207,48 @@ const limit = { type: "integer", minimum: 1, maximum: 200 };
 const memoryTools = [
   {
     name: "bot_memory_recall",
-    description: "Recall memory facts visible to this bot.",
+    description:
+      "Recall durable memory facts visible to this bot (shared user profile, bot notes, and bound project memory) along with current memory budget usage.",
     inputSchema: objectSchema({ query: text, limit }),
   },
   {
     name: "bot_memory_save",
-    description: "Save a durable memory fact for this bot.",
+    description:
+      "Save a concise durable memory fact autonomously. Use scope='shared' for user preferences/profile, scope='project' for project architecture/decisions/pitfalls (defaults to your bound project), or scope='bot' for bot-specific standing notes. Returns the saved fact and updated budget usage.",
     inputSchema: objectSchema(
       {
         text: text,
         kind: { type: "string", enum: ["profile", "journal"] },
         scope: { type: "string", enum: ["shared", "bot", "project"] },
+        tier: { type: "string", enum: ["essential", "searchable"] },
+        projectId: text,
       },
       ["text"],
     ),
   },
   {
+    name: "bot_memory_patch",
+    description:
+      "Update or refine an existing unlocked memory fact in place instead of creating a duplicate. Match by factId (full ID or 8-char prefix shown in <bot_memory>) or a unique substring in matchText/oldText. If oldText is provided, replaces only that span; otherwise replaces the full fact text.",
+    inputSchema: objectSchema(
+      {
+        factId: text,
+        matchText: text,
+        oldText: text,
+        newText: text,
+        kind: { type: "string", enum: ["profile", "journal"] },
+        scope: { type: "string", enum: ["shared", "bot", "project"] },
+        tier: { type: "string", enum: ["essential", "searchable"] },
+        projectId: text,
+      },
+      ["newText"],
+    ),
+  },
+  {
     name: "bot_memory_forget",
-    description: "Forget one visible memory fact.",
-    inputSchema: objectSchema({ factId: text }, ["factId"]),
+    description:
+      "Forget one visible unlocked memory fact by factId (full ID or 8-char prefix) or unique matchText.",
+    inputSchema: objectSchema({ factId: text, matchText: text }),
   },
 ] as const;
 
@@ -216,8 +256,15 @@ const fullTools = [
   ...memoryTools,
   {
     name: "bot_history_search",
-    description: "Search this bot's conversation history.",
-    inputSchema: objectSchema({ query: text, limit }, ["query"]),
+    description:
+      "Recall this bot's past conversations and worker rollouts. Pass `query` to search (returns ranked excerpts with sessionId and entryId; routine/cron logs are demoted below interactive chats). Pass `sessionId` + `aroundEntryId` (optional `window`, default 4) to scroll around a hit, or `sessionId` alone to read recent entries of that session.",
+    inputSchema: objectSchema({
+      query: text,
+      sessionId: text,
+      aroundEntryId: { type: "integer", minimum: 1 },
+      window: { type: "integer", minimum: 1, maximum: 15 },
+      limit,
+    }),
   },
   {
     name: "bot_about",
@@ -647,9 +694,21 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
 
   const run = Effect.fn("BotSystemMcp.runTool")(function* (effect: RuntimeEffect) {
     const result = yield* Effect.result(effect);
-    return Result.isSuccess(result)
-      ? rpcResult(id, toolPayload(result.success))
-      : rpcError(id, -32000, "Tool execution failed.");
+    if (Result.isSuccess(result)) {
+      return rpcResult(id, toolPayload(result.success));
+    }
+    const failure = result.failure;
+    const message =
+      typeof failure === "object" &&
+      failure !== null &&
+      "_tag" in failure &&
+      typeof (failure as { readonly _tag?: unknown })._tag === "string" &&
+      (failure as { readonly _tag: string })._tag.startsWith("BotMemory") &&
+      "message" in failure &&
+      typeof (failure as { readonly message?: unknown }).message === "string"
+        ? (failure as { readonly message: string }).message
+        : "Tool execution failed.";
+    return rpcError(id, -32000, message);
   });
 
   switch (toolName) {
@@ -670,21 +729,68 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
           text: factText,
           kind: optionalString(args.kind),
           scope: optionalString(args.scope),
+          tier: optionalString(args.tier),
+          projectId: optionalString(args.projectId),
+        }),
+      );
+    }
+    case "bot_memory_patch": {
+      if (input.runtime.memoryPatch === undefined) {
+        return rpcError(id, -32601, "bot_memory_patch is not enabled.");
+      }
+      const newText = requiredString(args.newText);
+      if (newText === null) return rpcError(id, -32602, "newText is required.");
+      const factId = optionalString(args.factId);
+      const matchText = optionalString(args.matchText);
+      const oldText = optionalString(args.oldText);
+      if (factId === undefined && matchText === undefined && oldText === undefined) {
+        return rpcError(id, -32602, "Provide factId, matchText, or oldText to select a fact.");
+      }
+      return yield* run(
+        input.runtime.memoryPatch({
+          botId: bot,
+          factId,
+          matchText,
+          oldText,
+          newText,
+          kind: optionalString(args.kind),
+          scope: optionalString(args.scope),
+          tier: optionalString(args.tier),
+          projectId: optionalString(args.projectId),
         }),
       );
     }
     case "bot_memory_forget": {
-      const factId = requiredString(args.factId);
-      if (factId === null) return rpcError(id, -32602, "factId is required.");
-      return yield* run(input.runtime.memoryForget({ botId: bot, factId }));
+      const factId = optionalString(args.factId);
+      const matchText = optionalString(args.matchText);
+      if (factId === undefined && matchText === undefined) {
+        return rpcError(id, -32602, "factId or matchText is required.");
+      }
+      return yield* run(input.runtime.memoryForget({ botId: bot, factId, matchText }));
     }
     case "bot_history_search": {
-      const query = requiredString(args.query);
-      if (query === null) return rpcError(id, -32602, "query is required.");
+      const query = optionalString(args.query);
+      const sessionId = optionalString(args.sessionId);
+      const aroundEntryId =
+        typeof args.aroundEntryId === "number" &&
+        Number.isInteger(args.aroundEntryId) &&
+        args.aroundEntryId >= 1
+          ? args.aroundEntryId
+          : undefined;
+      const windowSize =
+        typeof args.window === "number" && Number.isInteger(args.window) && args.window >= 1
+          ? args.window
+          : undefined;
+      if (query === undefined && sessionId === undefined) {
+        return rpcError(id, -32602, "Provide query (discover) or sessionId (scroll/read).");
+      }
       return yield* run(
         input.runtime.historySearch({
           botId: bot,
           query,
+          sessionId,
+          aroundEntryId,
+          window: windowSize,
           limit: optionalLimit(args.limit),
         }),
       );

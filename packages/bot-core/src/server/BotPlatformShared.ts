@@ -412,9 +412,11 @@ export const layerHooks = Layer.effect(
           assistantChars: input.assistantText.length,
         },
       });
-      // A turn may author or update <workspace>/app/index.html on disk without calling bot_state.
+      // A turn may author or update <workspace>/app/index.html on disk without calling bot_state,
+      // and enqueuing the turn updates the pending memory-consolidation counter.
       if (Option.isSome(eventsOption)) {
         yield* eventsOption.value.publish({ type: "cockpitChanged" });
+        yield* eventsOption.value.publish({ type: "memoryChanged" });
       }
     });
 
@@ -452,6 +454,24 @@ export const layerHooks = Layer.effect(
           });
           if (delivered.length === 0) return;
           for (const worker of delivered) {
+            if (input.summary !== undefined && input.summary.trim().length > 0) {
+              const conversation = yield* sessions
+                .getMainConversation({ botId: worker.botId })
+                .pipe(Effect.orElseSucceed(() => null));
+              const activeSessionId = conversation?.activeSessionId ?? null;
+              if (activeSessionId !== null) {
+                yield* sessions
+                  .indexHistoryTurn({
+                    sessionId: activeSessionId,
+                    botId: worker.botId,
+                    role: "system",
+                    source: "worker",
+                    text: `[Worker ${input.state}] ${worker.purpose}: ${input.summary.trim()}`,
+                    occurredAt: input.occurredAt ?? DateTime.formatIso(yield* DateTime.now),
+                  })
+                  .pipe(Effect.ignore);
+              }
+            }
             yield* trackUsage({
               surface: "server",
               category: "worker",
@@ -489,15 +509,19 @@ class BotMcpInvalidInputError extends Schema.TaggedError<BotMcpInvalidInputError
 const failInvalidInput = (message: string) =>
   Effect.fail(new BotMcpInvalidInputError({ detail: message }));
 
-const memoryKind = (value: string | undefined) =>
+const memoryKind = (
+  value: string | undefined,
+): Effect.Effect<"profile" | "journal", BotMcpInvalidInputError> =>
   value === undefined
-    ? Effect.succeed("journal" as const)
+    ? Effect.succeed("journal")
     : value === "profile" || value === "journal"
       ? Effect.succeed(value)
       : failInvalidInput("kind must be profile or journal");
-const memoryScope = (value: string | undefined) =>
+const memoryScope = (
+  value: string | undefined,
+): Effect.Effect<"shared" | "bot" | "project", BotMcpInvalidInputError> =>
   value === undefined
-    ? Effect.succeed("bot" as const)
+    ? Effect.succeed("bot")
     : value === "shared" || value === "bot" || value === "project"
       ? Effect.succeed(value)
       : failInvalidInput("scope must be shared, bot, or project");
@@ -608,6 +632,56 @@ export const makeAuthorizeServiceCall = (
     };
   });
 
+const memoryTier = (
+  value: string | undefined,
+): Effect.Effect<"essential" | "searchable", BotMcpInvalidInputError> =>
+  value === undefined
+    ? Effect.succeed("essential")
+    : value === "essential" || value === "searchable"
+      ? Effect.succeed(value)
+      : failInvalidInput("tier must be 'essential' or 'searchable'.");
+
+export const syncWorkspaceMemoryMirror = Effect.fn("BotMemory.syncWorkspaceMirror")(
+  function* (input: {
+    readonly botId: BotId;
+    readonly registry: BotRegistryServiceModule.BotRegistryService["Service"];
+    readonly memory: BotMemoryServiceModule.BotMemoryService["Service"];
+    readonly fileSystem?: FileSystem.FileSystem | undefined;
+    readonly path?: Path.Path | undefined;
+  }) {
+    if (input.fileSystem === undefined || input.path === undefined) return;
+    const bot = yield* input.registry.getBot(input.botId).pipe(Effect.orElseSucceed(() => null));
+    if (bot === null || bot.deletedAt !== null) return;
+    const bindingsResult = yield* input.registry
+      .listProjectBindings({ botId: input.botId })
+      .pipe(Effect.orElseSucceed(() => ({ bindings: [] })));
+    const boundProjectIds = bindingsResult.bindings.map((binding) => binding.projectId);
+    const listed = yield* input.memory
+      .listFacts({
+        visibleToBotId: input.botId,
+        boundProjectIds,
+        state: "active",
+        limit: 200,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (listed === null || listed.budget === undefined) return;
+    const markdown = BotMemoryServiceModule.renderWorkspaceMemoryMarkdown({
+      botName: bot.name,
+      facts: listed.facts,
+      budget: listed.budget,
+    });
+    const targetPath = input.path.join(bot.workspacePath, "MEMORY.md");
+    const tempPath = `${targetPath}.tmp`;
+    yield* input.fileSystem
+      .makeDirectory(bot.workspacePath, { recursive: true, mode: BOT_WORKSPACE_DIR_MODE })
+      .pipe(
+        Effect.andThen(input.fileSystem.writeFileString(tempPath, markdown)),
+        Effect.andThen(input.fileSystem.rename(tempPath, targetPath)),
+        Effect.ignore,
+      );
+  },
+);
+
 export const makeBotSystemMcpRuntime = (input: {
   readonly memory: BotMemoryServiceModule.BotMemoryService["Service"];
   readonly sessions: BotSessionServiceModule.BotSessionService["Service"];
@@ -619,223 +693,339 @@ export const makeBotSystemMcpRuntime = (input: {
   readonly events?: BotPlatformEventBus["Service"];
   readonly workContext?: BotSystemMcpRuntime["workContext"];
   readonly usageLog?: BotUsageLogServiceModule.BotUsageLogService["Service"];
-}): BotSystemMcpRuntime => ({
-  memoryRecall: ({ botId, query, limit }) =>
-    input.memory.recallFacts({
-      botId,
-      ...(query === undefined ? {} : { query: query as never }),
-      ...(limit === undefined ? {} : { limit: limit as never }),
-    }),
-  memorySave: Effect.fn("memorySave")(function* ({ botId, text, kind, scope }) {
-    const fact = yield* input.memory.createFact(
-      {
-        botId,
-        kind: (yield* memoryKind(kind)) as "journal" | "profile",
-        scope: (yield* memoryScope(scope)) as "shared" | "bot" | "project",
-        tier: "essential",
-        text: text as never,
-      },
-      { author: "bot", via: "chat", botId },
+  readonly fileSystem?: FileSystem.FileSystem;
+  readonly path?: Path.Path;
+}): BotSystemMcpRuntime => {
+  const loadBoundProjectIds = (botId: BotId) =>
+    input.registry.listProjectBindings({ botId }).pipe(
+      Effect.map((result) => result.bindings.map((binding) => binding.projectId)),
+      Effect.orElseSucceed(() => []),
     );
-    yield* input.events?.publish({ type: "memoryChanged" }) ?? Effect.void;
-    return fact;
-  }),
-  memoryForget: ({ botId, factId }) =>
-    input.memory
-      .forgetFact({ factId: factId as never }, { author: "bot", via: "chat", botId })
-      .pipe(Effect.tap(() => input.events?.publish({ type: "memoryChanged" }) ?? Effect.void)),
-  historySearch: ({ botId, query, limit }) =>
-    input.sessions.searchHistory({
+  const mirrorAfterMutation = (botId: BotId) =>
+    syncWorkspaceMemoryMirror({
       botId,
-      query: query as never,
-      ...(limit === undefined ? {} : { limit: limit as never }),
-    }),
-  about: Effect.fn("about")(function* ({ botId }) {
-    const bot = yield* input.registry.getBot(botId);
-    const conversation = yield* input.sessions.getMainConversation({ botId });
-    return {
-      bot,
-      activeSessionId: conversation.activeSessionId,
-      workspacePath: bot.workspacePath,
-      platform: "t3-code-bot-platform",
-    };
-  }),
-  connectionList: ({ botId }) => input.connections.listConnections({ botId }),
-  connectionAdd: ({ botId, serviceKey, name, serverUrl }) =>
-    input.connections
-      .addConnection({
-        serviceKey: serviceKey as never,
-        name: name as never,
-        serverUrl: serverUrl as never,
-        enabledBotIds: [botId],
-      })
-      .pipe(Effect.tap(() => input.events?.publish({ type: "connectionsChanged" }) ?? Effect.void)),
-  connectionSignIn: ({ botId, connectionId, threadId }) =>
-    input.connections
-      .startSignIn({
-        connectionId: connectionId as never,
+      registry: input.registry,
+      memory: input.memory,
+      fileSystem: input.fileSystem,
+      path: input.path,
+    });
+  return {
+    memoryRecall: Effect.fn("memoryRecall")(function* ({ botId, query, limit }) {
+      const boundProjectIds = yield* loadBoundProjectIds(botId);
+      return yield* input.memory.recallFacts({
         botId,
-        ...(threadId === undefined ? {} : { threadId: threadId as never }),
-      })
-      .pipe(Effect.tap(() => input.events?.publish({ type: "signInCardChanged" }) ?? Effect.void)),
-  connectionRemove: ({ connectionId }) =>
-    input.connections
-      .removeConnection({ connectionId: connectionId as never })
-      .pipe(Effect.tap(() => input.events?.publish({ type: "connectionsChanged" }) ?? Effect.void)),
-  ...(input.cockpit === undefined
-    ? {}
-    : {
-        stateList: ({ botId, prefix }) =>
-          input.cockpit!.listState({
-            botId,
-            ...(prefix === undefined ? {} : { prefix: prefix as never }),
-          }),
-        stateSet: ({ botId, key, valueJson }) =>
-          input
-            .cockpit!.setState({ botId, key: key as never, valueJson, updatedBy: "bot" })
-            .pipe(
-              Effect.tap(() => input.events?.publish({ type: "cockpitChanged" }) ?? Effect.void),
-            ),
-        stateDelete: ({ botId, key }) =>
-          input
-            .cockpit!.deleteState({ botId, key: key as never })
-            .pipe(
-              Effect.tap(() => input.events?.publish({ type: "cockpitChanged" }) ?? Effect.void),
-            ),
-      }),
-  ...(input.decisions === undefined
-    ? {}
-    : {
-        authorizeServiceCall: makeAuthorizeServiceCall(input.decisions, {
-          registry: input.registry,
-          sessions: input.sessions,
-          events: input.events,
-        }),
-        decisionPropose: Effect.fn("decisionPropose")(function* ({
+        boundProjectIds,
+        ...(query === undefined ? {} : { query: query as never }),
+        ...(limit === undefined ? {} : { limit: limit as never }),
+      });
+    }),
+    memorySave: Effect.fn("memorySave")(function* ({ botId, text, kind, scope, tier, projectId }) {
+      const boundProjectIds = yield* loadBoundProjectIds(botId);
+      const resolvedScope = (yield* memoryScope(scope)) as "shared" | "bot" | "project";
+      const resolvedProjectId =
+        projectId !== undefined
+          ? (projectId as never)
+          : resolvedScope === "project" && boundProjectIds.length === 1
+            ? boundProjectIds[0]
+            : undefined;
+      const fact = yield* input.memory.createFact(
+        {
           botId,
-          actionClass,
-          actionKind,
-          title,
-          summary,
-          evidence,
-          proposedActionJson,
-          risk,
-        }) {
-          const activeThreadId = yield* resolveActiveMainThreadId(input.sessions, botId);
-          const decision = yield* input.decisions!.proposeDecision({
+          kind: (yield* memoryKind(kind)) as "journal" | "profile",
+          scope: resolvedScope,
+          tier: yield* memoryTier(tier),
+          text: text as never,
+          ...(resolvedProjectId === undefined ? {} : { projectId: resolvedProjectId }),
+        },
+        { author: "bot", via: "chat", botId },
+      );
+      const budget = yield* input.memory.getBudgetSummary({ botId, boundProjectIds });
+      yield* mirrorAfterMutation(botId);
+      yield* input.events?.publish({ type: "memoryChanged" }) ?? Effect.void;
+      return { fact, budget };
+    }),
+    memoryPatch: Effect.fn("memoryPatch")(function* ({
+      botId,
+      factId,
+      matchText,
+      oldText,
+      newText,
+      kind,
+      scope,
+      tier,
+      projectId,
+    }) {
+      const boundProjectIds = yield* loadBoundProjectIds(botId);
+      const resolvedKind = kind === undefined ? undefined : yield* memoryKind(kind);
+      const resolvedScope = scope === undefined ? undefined : yield* memoryScope(scope);
+      const resolvedTier = tier === undefined ? undefined : yield* memoryTier(tier);
+      const resolvedProjectId =
+        projectId !== undefined
+          ? (projectId as never)
+          : resolvedScope === "project" && boundProjectIds.length === 1
+            ? boundProjectIds[0]
+            : undefined;
+      const fact = yield* input.memory.patchFact(
+        {
+          botId,
+          boundProjectIds,
+          ...(factId === undefined ? {} : { factId }),
+          ...(matchText === undefined ? {} : { matchText }),
+          ...(oldText === undefined ? {} : { oldText }),
+          newText,
+          ...(resolvedKind === undefined ? {} : { kind: resolvedKind }),
+          ...(resolvedScope === undefined ? {} : { scope: resolvedScope }),
+          ...(resolvedTier === undefined ? {} : { tier: resolvedTier }),
+          ...(resolvedProjectId === undefined ? {} : { projectId: resolvedProjectId }),
+        },
+        { author: "bot", via: "chat", botId },
+      );
+      const budget = yield* input.memory.getBudgetSummary({ botId, boundProjectIds });
+      yield* mirrorAfterMutation(botId);
+      yield* input.events?.publish({ type: "memoryChanged" }) ?? Effect.void;
+      return { fact, budget };
+    }),
+    memoryForget: Effect.fn("memoryForget")(function* ({ botId, factId, matchText }) {
+      const boundProjectIds = yield* loadBoundProjectIds(botId);
+      const resolved = yield* input.memory.resolveFactForBot({
+        botId,
+        boundProjectIds,
+        ...(factId === undefined ? {} : { factId }),
+        ...(matchText === undefined ? {} : { matchText }),
+      });
+      const fact = yield* input.memory.forgetFact(
+        { factId: resolved.id },
+        { author: "bot", via: "chat", botId },
+      );
+      const budget = yield* input.memory.getBudgetSummary({ botId, boundProjectIds });
+      yield* mirrorAfterMutation(botId);
+      yield* input.events?.publish({ type: "memoryChanged" }) ?? Effect.void;
+      return { fact, budget };
+    }),
+    historySearch: Effect.fn("historySearch")(function* ({
+      botId,
+      query,
+      sessionId,
+      aroundEntryId,
+      window,
+      limit,
+    }) {
+      if (sessionId !== undefined) {
+        return yield* input.sessions.readHistoryWindow({
+          botId,
+          sessionId: sessionId as never,
+          ...(aroundEntryId === undefined ? {} : { aroundEntryId }),
+          ...(window === undefined ? {} : { window }),
+          ...(limit === undefined ? {} : { limit }),
+        });
+      }
+      return yield* input.sessions.searchHistory({
+        botId,
+        query: (query ?? "") as never,
+        ...(limit === undefined ? {} : { limit: limit as never }),
+      });
+    }),
+    about: Effect.fn("about")(function* ({ botId }) {
+      const bot = yield* input.registry.getBot(botId);
+      const conversation = yield* input.sessions.getMainConversation({ botId });
+      return {
+        bot,
+        activeSessionId: conversation.activeSessionId,
+        workspacePath: bot.workspacePath,
+        platform: "t3-code-bot-platform",
+      };
+    }),
+    connectionList: ({ botId }) => input.connections.listConnections({ botId }),
+    connectionAdd: ({ botId, serviceKey, name, serverUrl }) =>
+      input.connections
+        .addConnection({
+          serviceKey: serviceKey as never,
+          name: name as never,
+          serverUrl: serverUrl as never,
+          enabledBotIds: [botId],
+        })
+        .pipe(
+          Effect.tap(() => input.events?.publish({ type: "connectionsChanged" }) ?? Effect.void),
+        ),
+    connectionSignIn: ({ botId, connectionId, threadId }) =>
+      input.connections
+        .startSignIn({
+          connectionId: connectionId as never,
+          botId,
+          ...(threadId === undefined ? {} : { threadId: threadId as never }),
+        })
+        .pipe(
+          Effect.tap(() => input.events?.publish({ type: "signInCardChanged" }) ?? Effect.void),
+        ),
+    connectionRemove: ({ connectionId }) =>
+      input.connections
+        .removeConnection({ connectionId: connectionId as never })
+        .pipe(
+          Effect.tap(() => input.events?.publish({ type: "connectionsChanged" }) ?? Effect.void),
+        ),
+    ...(input.cockpit === undefined
+      ? {}
+      : {
+          stateList: ({ botId, prefix }) =>
+            input.cockpit!.listState({
+              botId,
+              ...(prefix === undefined ? {} : { prefix: prefix as never }),
+            }),
+          stateSet: ({ botId, key, valueJson }) =>
+            input
+              .cockpit!.setState({ botId, key: key as never, valueJson, updatedBy: "bot" })
+              .pipe(
+                Effect.tap(() => input.events?.publish({ type: "cockpitChanged" }) ?? Effect.void),
+              ),
+          stateDelete: ({ botId, key }) =>
+            input
+              .cockpit!.deleteState({ botId, key: key as never })
+              .pipe(
+                Effect.tap(() => input.events?.publish({ type: "cockpitChanged" }) ?? Effect.void),
+              ),
+        }),
+    ...(input.decisions === undefined
+      ? {}
+      : {
+          authorizeServiceCall: makeAuthorizeServiceCall(input.decisions, {
+            registry: input.registry,
+            sessions: input.sessions,
+            events: input.events,
+          }),
+          decisionPropose: Effect.fn("decisionPropose")(function* ({
             botId,
-            ...(activeThreadId === undefined ? {} : { threadId: activeThreadId }),
-            actionClass: actionClass as never,
-            actionKind: (actionKind ?? "custom") as never,
-            title: title as never,
+            actionClass,
+            actionKind,
+            title,
             summary,
-            ...(evidence === undefined ? {} : { evidence }),
+            evidence,
             proposedActionJson,
-            risk: (risk ?? "medium") as never,
-          });
-          yield* input.events?.publish({ type: "decisionsChanged" }) ?? Effect.void;
-          if (decision.state === "pending") {
-            yield* input.registry.setUnread({ botId, unread: true });
-            yield* input.events?.publish({ type: "botsChanged" }) ?? Effect.void;
-          }
-          yield* (
-            input.usageLog?.recordBestEffort({
-              surface: "mcp",
-              category: "decision",
-              eventType: "decision.proposed",
+            risk,
+          }) {
+            const activeThreadId = yield* resolveActiveMainThreadId(input.sessions, botId);
+            const decision = yield* input.decisions!.proposeDecision({
               botId,
-              payload: {
-                actionClass,
-                actionKind: actionKind ?? "custom",
-                risk: risk ?? "medium",
-                state: decision.state,
-              },
-            }) ?? Effect.void
-          );
-          return decision;
+              ...(activeThreadId === undefined ? {} : { threadId: activeThreadId }),
+              actionClass: actionClass as never,
+              actionKind: (actionKind ?? "custom") as never,
+              title: title as never,
+              summary,
+              ...(evidence === undefined ? {} : { evidence }),
+              proposedActionJson,
+              risk: (risk ?? "medium") as never,
+            });
+            yield* input.events?.publish({ type: "decisionsChanged" }) ?? Effect.void;
+            if (decision.state === "pending") {
+              yield* input.registry.setUnread({ botId, unread: true });
+              yield* input.events?.publish({ type: "botsChanged" }) ?? Effect.void;
+            }
+            yield* (
+              input.usageLog?.recordBestEffort({
+                surface: "mcp",
+                category: "decision",
+                eventType: "decision.proposed",
+                botId,
+                payload: {
+                  actionClass,
+                  actionKind: actionKind ?? "custom",
+                  risk: risk ?? "medium",
+                  state: decision.state,
+                },
+              }) ?? Effect.void
+            );
+            return decision;
+          }),
+          decisionList: ({ botId, state, limit }) =>
+            input.decisions!.listDecisions({
+              botId,
+              ...(state === undefined ? {} : { state: state as never }),
+              ...(limit === undefined ? {} : { limit: limit as never }),
+            }),
         }),
-        decisionList: ({ botId, state, limit }) =>
-          input.decisions!.listDecisions({
+    ...(input.loops === undefined
+      ? {}
+      : {
+          triggerList: ({ botId }) => input.loops!.listTriggers({ botId }),
+          triggerCreate: ({
             botId,
-            ...(state === undefined ? {} : { state: state as never }),
-            ...(limit === undefined ? {} : { limit: limit as never }),
-          }),
-      }),
-  ...(input.loops === undefined
-    ? {}
-    : {
-        triggerList: ({ botId }) => input.loops!.listTriggers({ botId }),
-        triggerCreate: ({
-          botId,
-          name,
-          kind,
-          enabled,
-          prompt,
-          everyMinutes,
-          timeOfDay,
-          weekdays,
-          cooldownSeconds,
-        }) =>
-          input
-            .loops!.createTrigger({
+            name,
+            kind,
+            enabled,
+            prompt,
+            everyMinutes,
+            timeOfDay,
+            weekdays,
+            cooldownSeconds,
+          }) =>
+            input
+              .loops!.createTrigger({
+                botId,
+                name: name as never,
+                kind: kind as never,
+                ...(enabled === undefined ? {} : { enabled }),
+                prompt: prompt as never,
+                ...(everyMinutes === undefined ? {} : { everyMinutes: everyMinutes as never }),
+                ...(timeOfDay === undefined ? {} : { timeOfDay: timeOfDay as never }),
+                ...(weekdays === undefined ? {} : { weekdays }),
+                ...(cooldownSeconds === undefined
+                  ? {}
+                  : { cooldownSeconds: cooldownSeconds as never }),
+              })
+              .pipe(
+                Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void),
+              ),
+          triggerUpdate: ({
+            triggerId,
+            name,
+            enabled,
+            prompt,
+            everyMinutes,
+            timeOfDay,
+            weekdays,
+            cooldownSeconds,
+          }) =>
+            input
+              .loops!.updateTrigger({
+                triggerId: triggerId as never,
+                ...(name === undefined ? {} : { name: name as never }),
+                ...(enabled === undefined ? {} : { enabled }),
+                ...(prompt === undefined ? {} : { prompt: prompt as never }),
+                ...(everyMinutes === undefined ? {} : { everyMinutes: everyMinutes as never }),
+                ...(timeOfDay === undefined ? {} : { timeOfDay: timeOfDay as never }),
+                ...(weekdays === undefined ? {} : { weekdays }),
+                ...(cooldownSeconds === undefined
+                  ? {}
+                  : { cooldownSeconds: cooldownSeconds as never }),
+              })
+              .pipe(
+                Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void),
+              ),
+          triggerDelete: ({ triggerId }) =>
+            input
+              .loops!.deleteTrigger({ triggerId: triggerId as never })
+              .pipe(
+                Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void),
+              ),
+          workerTrack: ({ botId, workerThreadId, projectId, purpose }) =>
+            input
+              .loops!.trackWorkerThread({
+                botId,
+                workerThreadId: workerThreadId as never,
+                ...(projectId === undefined ? {} : { projectId: projectId as never }),
+                purpose: purpose as never,
+              })
+              .pipe(
+                Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void),
+              ),
+          workerList: ({ botId, activeOnly }) =>
+            input.loops!.listTrackedWorkers({
               botId,
-              name: name as never,
-              kind: kind as never,
-              ...(enabled === undefined ? {} : { enabled }),
-              prompt: prompt as never,
-              ...(everyMinutes === undefined ? {} : { everyMinutes: everyMinutes as never }),
-              ...(timeOfDay === undefined ? {} : { timeOfDay: timeOfDay as never }),
-              ...(weekdays === undefined ? {} : { weekdays }),
-              ...(cooldownSeconds === undefined
-                ? {}
-                : { cooldownSeconds: cooldownSeconds as never }),
-            })
-            .pipe(Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void)),
-        triggerUpdate: ({
-          triggerId,
-          name,
-          enabled,
-          prompt,
-          everyMinutes,
-          timeOfDay,
-          weekdays,
-          cooldownSeconds,
-        }) =>
-          input
-            .loops!.updateTrigger({
-              triggerId: triggerId as never,
-              ...(name === undefined ? {} : { name: name as never }),
-              ...(enabled === undefined ? {} : { enabled }),
-              ...(prompt === undefined ? {} : { prompt: prompt as never }),
-              ...(everyMinutes === undefined ? {} : { everyMinutes: everyMinutes as never }),
-              ...(timeOfDay === undefined ? {} : { timeOfDay: timeOfDay as never }),
-              ...(weekdays === undefined ? {} : { weekdays }),
-              ...(cooldownSeconds === undefined
-                ? {}
-                : { cooldownSeconds: cooldownSeconds as never }),
-            })
-            .pipe(Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void)),
-        triggerDelete: ({ triggerId }) =>
-          input
-            .loops!.deleteTrigger({ triggerId: triggerId as never })
-            .pipe(Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void)),
-        workerTrack: ({ botId, workerThreadId, projectId, purpose }) =>
-          input
-            .loops!.trackWorkerThread({
-              botId,
-              workerThreadId: workerThreadId as never,
-              ...(projectId === undefined ? {} : { projectId: projectId as never }),
-              purpose: purpose as never,
-            })
-            .pipe(Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void)),
-        workerList: ({ botId, activeOnly }) =>
-          input.loops!.listTrackedWorkers({
-            botId,
-            ...(activeOnly === undefined ? {} : { activeOnly }),
-          }),
-      }),
-  ...(input.workContext === undefined ? {} : { workContext: input.workContext }),
-});
+              ...(activeOnly === undefined ? {} : { activeOnly }),
+            }),
+        }),
+    ...(input.workContext === undefined ? {} : { workContext: input.workContext }),
+  };
+};
 
 export const botWorkspaceMode = BOT_WORKSPACE_DIR_MODE;
 export const botPlatformPushChannels = BOT_PLATFORM_PUSH_CHANNELS;

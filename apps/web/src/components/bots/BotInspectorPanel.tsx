@@ -55,6 +55,62 @@ function InspectorSection({
 
 const SETTINGS_LINK_CLASS = "text-xs text-muted-foreground hover:text-foreground hover:underline";
 
+function formatBytesCompact(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+function formatReviewSummary(
+  settings: {
+    readonly enabled: boolean;
+    readonly pendingTurnCount?: number | undefined;
+    readonly lastRun?:
+      | {
+          readonly status: "done" | "empty" | "disabled" | "retry-scheduled" | "failed";
+          readonly modelSelection: { readonly instanceId: string; readonly model: string } | null;
+          readonly appliedAddCount: number;
+          readonly appliedUpdateCount: number;
+          readonly appliedForgetCount: number;
+          readonly error: string | null;
+        }
+      | null
+      | undefined;
+  } | null,
+): { readonly label: string; readonly isError: boolean } | null {
+  if (settings === null) return null;
+  const pending = settings.pendingTurnCount ?? 0;
+  const queuedSuffix = pending > 0 ? ` · ${pending} queued` : "";
+  if (!settings.enabled) {
+    return { label: `Auto-consolidation paused${queuedSuffix}`, isError: false };
+  }
+  const last = settings.lastRun ?? null;
+  if (last === null) {
+    return pending > 0
+      ? {
+          label: `${pending === 1 ? "1 turn" : `${pending} turns`} queued for consolidation`,
+          isError: false,
+        }
+      : { label: "Auto-consolidation ready", isError: false };
+  }
+  const model = last.modelSelection ? ` via ${last.modelSelection.model}` : "";
+  if (last.status === "failed" || last.status === "retry-scheduled") {
+    const detail = last.error ? `: ${last.error}` : "";
+    return {
+      label: `Consolidation ${last.status === "failed" ? "failed" : "retrying"}${model}${detail}${queuedSuffix}`,
+      isError: true,
+    };
+  }
+  const changes: Array<string> = [];
+  if (last.appliedAddCount > 0) changes.push(`+${last.appliedAddCount}`);
+  if (last.appliedUpdateCount > 0) changes.push(`~${last.appliedUpdateCount}`);
+  if (last.appliedForgetCount > 0) changes.push(`-${last.appliedForgetCount}`);
+  const diff = changes.length > 0 ? ` (${changes.join(" ")})` : " (no changes)";
+  return {
+    label: `Consolidated${diff}${model}${queuedSuffix}`,
+    isError: false,
+  };
+}
+
 function BotInspectorMemory({
   environmentId,
   bot,
@@ -65,12 +121,43 @@ function BotInspectorMemory({
   const facts = useEnvironmentQuery(
     botPlatformEnvironment.memoryList({
       environmentId,
-      input: { botId: bot.id, limit: INSPECTOR_MEMORY_LIMIT },
+      input: { visibleToBotId: bot.id, limit: INSPECTOR_MEMORY_LIMIT },
+    }),
+  );
+  const reviewSettings = useEnvironmentQuery(
+    botPlatformEnvironment.memoryGetReviewSettings({
+      environmentId,
+      input: { botId: bot.id },
     }),
   );
   const view = filterBotMemoryFacts(facts.data?.facts ?? [], { state: "active" });
+  const budget = facts.data?.budget;
+  const reviewStatus = formatReviewSummary(reviewSettings.data);
   return (
     <>
+      {budget !== undefined ? (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between text-2xs text-muted-foreground">
+            <span>{`Budget ${formatBytesCompact(budget.usedBytes)} / ${formatBytesCompact(budget.maxBytes)} (${budget.usagePercent}%)`}</span>
+            <span>{`${budget.essentialCount} essential · ${budget.searchableCount} searchable`}</span>
+          </div>
+          <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              className="h-full rounded-full bg-foreground/60"
+              style={{ width: `${Math.min(100, budget.usagePercent)}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
+      {reviewStatus !== null ? (
+        <p
+          className={
+            reviewStatus.isError ? "text-2xs text-destructive" : "text-2xs text-muted-foreground"
+          }
+        >
+          {reviewStatus.label}
+        </p>
+      ) : null}
       {view.facts.length === 0 ? (
         <p className="text-xs text-muted-foreground">{`${bot.name} has no memories yet.`}</p>
       ) : (
@@ -82,7 +169,7 @@ function BotInspectorMemory({
       )}
       {view.counts.paused > 0 ? (
         <p className="text-xs text-muted-foreground">
-          {`${view.counts.paused === 1 ? "1 paused memory" : `${view.counts.paused} paused memories`}`}
+          {view.counts.paused === 1 ? "1 paused memory" : `${view.counts.paused} paused memories`}
         </p>
       ) : null}
       <div className="-mx-3">

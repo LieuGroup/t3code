@@ -203,6 +203,7 @@ const BotMemoryListLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maxim
 
 export const BotMemoryListInput = Schema.Struct({
   botId: Schema.optional(BotId),
+  visibleToBotId: Schema.optional(BotId),
   projectId: Schema.optional(ProjectId),
   kind: Schema.optional(BotMemoryKind),
   scope: Schema.optional(BotMemoryScope),
@@ -213,6 +214,17 @@ export const BotMemoryListInput = Schema.Struct({
   cursor: Schema.optional(TrimmedNonEmptyString),
 });
 export type BotMemoryListInput = typeof BotMemoryListInput.Type;
+
+export const BotMemoryBudgetSummary = Schema.Struct({
+  usedBytes: NonNegativeInt,
+  maxBytes: PositiveInt,
+  usagePercent: NonNegativeInt,
+  essentialCount: NonNegativeInt,
+  searchableCount: NonNegativeInt,
+  journalCount: NonNegativeInt,
+  maxJournalInContext: PositiveInt,
+});
+export type BotMemoryBudgetSummary = typeof BotMemoryBudgetSummary.Type;
 
 export const BotMemoryCreateInput = Schema.Struct({
   botId: Schema.optional(BotId),
@@ -254,8 +266,30 @@ export type BotMemoryRecallInput = typeof BotMemoryRecallInput.Type;
 export const BotMemoryRecallResult = Schema.Struct({
   facts: Schema.Array(BotMemoryFact),
   truncated: Schema.Boolean,
+  budget: Schema.optional(BotMemoryBudgetSummary),
 });
 export type BotMemoryRecallResult = typeof BotMemoryRecallResult.Type;
+
+export const BotMemoryReviewRunStatus = Schema.Literals([
+  "done",
+  "empty",
+  "disabled",
+  "retry-scheduled",
+  "failed",
+]);
+export type BotMemoryReviewRunStatus = typeof BotMemoryReviewRunStatus.Type;
+
+export const BotMemoryReviewLastRun = Schema.Struct({
+  status: BotMemoryReviewRunStatus,
+  modelSelection: Schema.NullOr(ModelSelection),
+  claimedTurns: NonNegativeInt,
+  appliedAddCount: NonNegativeInt,
+  appliedUpdateCount: NonNegativeInt,
+  appliedForgetCount: NonNegativeInt,
+  error: Schema.NullOr(Schema.String),
+  finishedAt: IsoDateTime,
+});
+export type BotMemoryReviewLastRun = typeof BotMemoryReviewLastRun.Type;
 
 export const BotMemoryReviewSettings = Schema.Struct({
   enabled: Schema.Boolean,
@@ -263,6 +297,8 @@ export const BotMemoryReviewSettings = Schema.Struct({
   quietTurns: NonNegativeInt,
   quietSeconds: NonNegativeInt,
   modelSelection: Schema.NullOr(ModelSelection),
+  pendingTurnCount: Schema.optional(NonNegativeInt),
+  lastRun: Schema.optional(Schema.NullOr(BotMemoryReviewLastRun)),
 });
 export type BotMemoryReviewSettings = typeof BotMemoryReviewSettings.Type;
 
@@ -506,10 +542,16 @@ export const BotSearchHistoryInput = Schema.Struct({
 });
 export type BotSearchHistoryInput = typeof BotSearchHistoryInput.Type;
 
+export const BotHistorySource = Schema.Literals(["interactive", "routine", "worker"]);
+export type BotHistorySource = typeof BotHistorySource.Type;
+
 export const BotSessionSearchHit = Schema.Struct({
   session: BotSession,
   excerpt: Schema.String,
   occurredAt: Schema.NullOr(IsoDateTime),
+  entryId: Schema.optional(NonNegativeInt),
+  role: Schema.optional(Schema.Literals(["user", "assistant", "system"])),
+  source: Schema.optional(BotHistorySource),
 });
 export type BotSessionSearchHit = typeof BotSessionSearchHit.Type;
 
@@ -521,6 +563,7 @@ export type BotSearchHistoryResult = typeof BotSearchHistoryResult.Type;
 export const BotMemoryListResult = Schema.Struct({
   facts: Schema.Array(BotMemoryFact),
   nextCursor: Schema.NullOr(TrimmedNonEmptyString),
+  budget: Schema.optional(BotMemoryBudgetSummary),
 });
 export type BotMemoryListResult = typeof BotMemoryListResult.Type;
 

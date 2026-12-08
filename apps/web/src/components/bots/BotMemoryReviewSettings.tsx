@@ -70,7 +70,9 @@ export function BotMemoryReviewSettings({
       />
       <SettingsRow
         title={"Review model"}
-        description={"The cheapest Claude Code or Antigravity model that does the job well."}
+        description={
+          "Automatically prefers the cheapest local Pi, Claude Code, or Antigravity model."
+        }
         control={
           <BotModelSelect
             environmentId={environmentId}
@@ -78,11 +80,29 @@ export function BotMemoryReviewSettings({
             onChange={(modelSelection) =>
               void setSettings({ environmentId, input: { botId: bot.id, modelSelection } })
             }
-            defaultLabel={"Default (Claude Haiku)"}
+            defaultLabel={"Auto (Pi local / cheapest)"}
             ariaLabel={"Review model"}
           />
         }
       />
+      {current !== null &&
+      (current.lastRun !== null && current.lastRun !== undefined
+        ? true
+        : (current.pendingTurnCount ?? 0) > 0) ? (
+        <SettingsRow
+          title={"Last consolidation"}
+          description={
+            current.lastRun
+              ? `${current.lastRun.status}${current.lastRun.modelSelection ? ` · ${current.lastRun.modelSelection.model}` : ""} · +${current.lastRun.appliedAddCount} ~${current.lastRun.appliedUpdateCount} -${current.lastRun.appliedForgetCount}${current.lastRun.error ? ` · ${current.lastRun.error}` : ""}`
+              : "Waiting for next consolidation pass."
+          }
+          control={
+            <span className="text-xs text-muted-foreground">
+              {`${current.pendingTurnCount ?? 0} queued`}
+            </span>
+          }
+        />
+      ) : null}
     </SettingsSection>
   );
 }
