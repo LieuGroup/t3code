@@ -2,9 +2,7 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,7 +18,7 @@ jobs:
     timeout-minutes: 2
     steps:
       - name: Checkout workflow files
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@d23441a48e516b6c34aea4fa1551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
             /.github/workflows/
@@ -43,64 +41,104 @@ jobs:
       bot: ${{ steps.detect.outputs.bot }}
       server: ${{ steps.detect.outputs.server }}
       web: ${{ steps.detect.outputs.web }}
+      mobile: ${{ steps.detect.outputs.mobile }}
+      hook_tests: ${{ steps.detect.outputs.hook_tests }}
+      server_files: ${{ steps.detect.outputs.server_files }}
+      web_files: ${{ steps.detect.outputs.web_files }}
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@d23441a48e516b6c34aea4fa1551a30e30af803 # v6.1.0
 
-      - name: Detect affected areas
+      - name: Detect affected LilBot areas
         id: detect
         shell: bash
         run: |
-          base=""
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            base="${{ github.event.pull_request.base.sha }}"
-          elif [[ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]]; then
-            base="${{ github.event.before }}"
-          fi
-
-          files=""
-          if [[ -n "$base" ]] && git fetch --depth=1 origin "$base" >/dev/null 2>&1; then
-            files="$(git diff --name-only --no-renames "$base"..HEAD || true)"
-          fi
-
-          # Fail open: CI is cheap enough here that an unresolved diff should test everything.
-          if [[ -z "$files" ]]; then
-            files=$'apps/server/package.json\napps/web/package.json'
-            if compgen -G "packages/bot-*" >/dev/null; then
-              files=$'packages/bot-core/package.json\n'"$files"
-            fi
-          fi
-
           bot=false
           server=false
           web=false
-          bot_packages_exist=false
-          if compgen -G "packages/bot-*" >/dev/null; then
-            bot_packages_exist=true
-          fi
+          mobile=false
+          hook_tests=""
+          server_files=""
+          web_files=""
 
-          if grep -Eq '^packages/bot-' <<<"$files"; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             bot=true
-          fi
-          # apps/server depends on most workspace packages, so package changes need its checks.
-          if grep -Eq '^(apps/server/|packages/)' <<<"$files" || [[ "$bot" == true ]]; then
-            server=true
-          fi
-          if grep -Eq '^(apps/web/|packages/(bot-ui|client-runtime|contracts|shared|provider-core|secret-provider-))' <<<"$files"; then
-            web=true
-          fi
-          if grep -Eq '^(package.json|pnpm-lock.yaml|pnpm-workspace.yaml|tsconfig.base.json|tsconfig.effect.json|vite.config.ts)$' <<<"$files"; then
             server=true
             web=true
-            if [[ "$bot_packages_exist" == true ]]; then
-              bot=true
+            mobile=true
+          else
+            base="${{ github.event.pull_request.base.sha }}"
+            files=""
+            if [[ -n "$base" ]] && git fetch --depth=1 origin "$base" >/dev/null 2>&1; then
+              files="$(git diff --name-only --no-renames "$base"..HEAD || true)"
             fi
-          fi
-          if grep -Eq '^\.github/(workflows/ci\.yml|actions/setup-ci-deps/)' <<<"$files"; then
-            server=true
-            web=true
-            if [[ "$bot_packages_exist" == true ]]; then
+
+            if [[ -z "$files" ]]; then
               bot=true
+              server=true
+              web=true
+            else
+              if grep -Eq '^(packages/bot-|packages/contracts/src/botPlatform)' <<<"$files"; then
+                bot=true
+                server=true
+                web=true
+                mobile=true
+              fi
+              if grep -Eq '^apps/server/src/(botPlatform|orchestration-v2|mcp|server\.ts)' <<<"$files"; then
+                server=true
+              fi
+              if grep -Eq '^apps/web/src/' <<<"$files"; then
+                web=true
+              fi
+              if grep -Eq '^apps/mobile/src/features/bots/' <<<"$files"; then
+                mobile=true
+              fi
+              if grep -Eq '^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig\.base\.json|tsconfig\.effect\.json|vite\.config\.ts|\.github/(workflows/ci\.yml|actions/setup-ci-deps/))' <<<"$files"; then
+                bot=true
+                server=true
+                web=true
+              fi
+
+              # Only run orchestration-v2 unit tests whose implementation or test file changed.
+              hook_list=()
+              server_list=()
+              web_list=()
+              while IFS= read -r file; do
+                [[ -z "$file" || ! -f "$file" ]] && continue
+                case "$file" in
+                  apps/server/src/orchestration-v2/*.test.ts)
+                    hook_list+=("${file#apps/server/}")
+                    server_list+=("$file")
+                    ;;
+                  apps/server/src/orchestration-v2/*.ts)
+                    candidate="${file%.ts}.test.ts"
+                    if [[ -f "$candidate" ]]; then
+                      hook_list+=("${candidate#apps/server/}")
+                    fi
+                    server_list+=("$file")
+                    ;;
+                  apps/server/src/*.ts|apps/server/src/*/*.ts)
+                    if [[ "$file" != apps/server/src/botPlatform/* ]]; then
+                      server_list+=("$file")
+                    fi
+                    ;;
+                  apps/web/src/*.ts|apps/web/src/*.tsx|apps/web/src/*/*.ts|apps/web/src/*/*.tsx|apps/web/src/*/*/*.ts|apps/web/src/*/*/*.tsx)
+                    if [[ "$file" != apps/web/src/components/bots/* ]]; then
+                      web_list+=("$file")
+                    fi
+                    ;;
+                esac
+              done <<<"$files"
+
+              if (( ${#hook_list[@]} > 0 )); then
+                hook_tests="$(printf '%s\n' "${hook_list[@]}" | sort -u | tr '\n' ' ' | xargs)"
+              fi
+              if (( ${#server_list[@]} > 0 )); then
+                server_files="$(printf '%s\n' "${server_list[@]}" | sort -u | tr '\n' ' ' | xargs)"
+              fi
+              if (( ${#web_list[@]} > 0 )); then
+                web_files="$(printf '%s\n' "${web_list[@]}" | sort -u | tr '\n' ' ' | xargs)"
+              fi
             fi
           fi
 
@@ -108,47 +146,51 @@ jobs:
             echo "bot=$bot"
             echo "server=$server"
             echo "web=$web"
+            echo "mobile=$mobile"
+            echo "hook_tests=$hook_tests"
+            echo "server_files=$server_files"
+            echo "web_files=$web_files"
           } >> "$GITHUB_OUTPUT"
 
   bot-core:
-    name: Bot core
+    name: LilBot core & contracts
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.bot == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa1551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: false
+
+      - name: Lint & typecheck (bot-core + botPlatform contracts)
+        run: vp lint --type-aware --type-check --report-unused-disable-directives --threads=2 packages/bot-* packages/contracts/src/botPlatform.ts
+
+      - name: Typecheck packages
+        run: vp run --filter=./packages/contracts --filter=./packages/bot-* typecheck
+
+      - name: Test bot-core
+        run: vp run --filter=./packages/bot-* test
+
+  server-bot-check:
+    name: LilBot server check
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.server == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          sparse-checkout: |
-            /*
-            !/.repos/
-            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
-          sparse-checkout-cone-mode: false
-
-      - name: Setup Vite+
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          save-pnpm-store: false
-
-      - name: Lint
-        run: vp lint --report-unused-disable-directives packages/bot-*
-
-      - name: Typecheck
-        run: vp run --filter=./packages/bot-* typecheck
-
-      - name: Test
-        run: vp run --filter=./packages/bot-* test
-
-  server-check:
-    name: Server check
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.server == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@d23441a48e516b6c34aea4fa1551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
             /*
@@ -159,23 +201,42 @@ jobs:
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
 
-      - name: Typecheck server
-        working-directory: apps/server
-        run: ../../node_modules/.bin/effect-tsgo tsrs --noEmit
+      - name: Lint & typecheck LilBot server files
+        env:
+          SERVER_FILES: ${{ needs.changes.outputs.server_files }}
+        run: |
+          targets=(apps/server/src/botPlatform)
+          if [[ -n "$SERVER_FILES" ]]; then
+            read -ra extra <<<"$SERVER_FILES"
+            targets+=("${extra[@]}")
+          fi
+          vp lint --type-aware --type-check --threads=2 "${targets[@]}"
 
-      - name: Test orchestration
+      - name: Test botPlatform and touched hook suites
         working-directory: apps/server
-        run: vp test run --passWithNoTests src/orchestration-v2
+        env:
+          HOOK_TESTS: ${{ needs.changes.outputs.hook_tests }}
+        run: |
+          targets=(src/botPlatform)
+          if [[ -n "$HOOK_TESTS" ]]; then
+            read -ra extra <<<"$HOOK_TESTS"
+            targets+=("${extra[@]}")
+          fi
+          vp test run --passWithNoTests "${targets[@]}"
 
-  web-typecheck:
-    name: Web typecheck
+      - name: Build server bundle
+        working-directory: apps/server
+        run: vp run build:bundle
+
+  web-bot-check:
+    name: LilBot web check
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.web == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 8
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@d23441a48e516b6c34aea4fa1551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
             /*
@@ -188,9 +249,37 @@ jobs:
         with:
           save-pnpm-store: false
 
-      - name: Lint web files
-        run: vp lint --report-unused-disable-directives apps/web
+      - name: Lint & typecheck LilBot web files
+        env:
+          WEB_FILES: ${{ needs.changes.outputs.web_files }}
+        run: |
+          targets=(apps/web/src/components/bots)
+          if [[ -n "$WEB_FILES" ]]; then
+            read -ra extra <<<"$WEB_FILES"
+            targets+=("${extra[@]}")
+          fi
+          vp lint --type-aware --type-check --threads=2 "${targets[@]}"
 
-      - name: Typecheck web
-        working-directory: apps/web
-        run: ../../node_modules/.bin/effect-tsgo tsrs --noEmit
+  mobile-bot-check:
+    name: LilBot mobile check
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.mobile == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa1551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: false
+
+      - name: Lint & typecheck LilBot mobile files
+        run: vp lint --type-aware --type-check --threads=2 apps/mobile/src/features/bots

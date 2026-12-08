@@ -6,7 +6,7 @@ Before making any change in this fork, read [docs/BOT_FORK_GUIDE.md](docs/BOT_FO
 
 Repo agent & model routing ([details](docs/bots/02_working_rules_and_models.md)): default to **SWE 2.1** for local (unconstrained by cloud cap) and cloud Devin work (**max 4 concurrent cloud sessions**); use **Pi** with available `localhost` models for lightweight local tasks; use **Neon** for design/UI/architecture and other **Antigravity** models as needed; escalate hard problems to stronger advisor models such as **Carbon**; and match **reasoning effort** (low/medium/high) to each task's complexity.
 
-Never run a bare `vp lint` or `vp run lint`: a full-repo lint with JS plugins has hit 4.4 GB on the 16 GB leader. Use `vp run check:changed` or `vp lint --threads=2 <changed files>` instead.
+Never run a bare `vp lint`, `vp run lint`, or full-repo `knip` / `apps/web` production builds during routine dev: a full-repo lint has hit 4.4 GB on the 16 GB leader. Use `node scripts/verify-bot.ts` (or `./node_modules/.bin/vp run verify:bot`, with `--format` / `--all` / `--build-server`) to verify only LilBot surfaces (`fmt`, `vp lint --type-aware --type-check --threads=2`, `bot-core` + `botPlatform` + touched hook tests) cleanly in seconds.
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 

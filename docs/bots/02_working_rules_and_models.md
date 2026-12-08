@@ -54,11 +54,12 @@ limits:
   bots; memory, workspace policy, and `/bot/mcp` credentials belong strictly to the platform.
 - **Upstream syncs.** Always merge `upstream/main` with a merge commit (never rebase `main`), keep
   only `.github/workflows/ci.yml`, and resolve non-hook conflicts in favor of upstream.
-- **Targeted checks only.** Never run bare `vp lint`, `vp run lint`, or repo-wide suites (`vp check`,
-  `vp run -r test`)—full-repo lint has hit 4.4 GB RAM on the 16 GB host. Verify with
-  `vp lint --type-aware --type-check --threads=2 <changed files>` (fast full type + lint check across
-  changed files in seconds, avoiding `effect-tsgo tsrs --noEmit` stalls on large apps), targeted
-  `vp test run`, and `vp run typecheck` on `packages/contracts` / `packages/bot-core`.
+- **Targeted LilBot checks only.** Never run bare `vp lint`, `vp run lint`, `knip`, full `apps/web`
+  production builds, or repo-wide suites (`vp check`, `vp run -r test`)—full-repo lint has hit
+  4.4 GB RAM on the 16 GB host and upstream code is trusted from `pingdotgg/t3code`. Verify with
+  `node scripts/verify-bot.ts` (or `./node_modules/.bin/vp run verify:bot [--format] [--all] [--build-server]`),
+  which runs `vp fmt`, `vp lint --type-aware --type-check --threads=2`, `contracts`/`bot-core`
+  typecheck, and LilBot + touched-hook tests in seconds.
 - **Never touch live state.** `~/.t3/userdata` is the developer's active installation; copy fixtures
   into isolated test state instead of running dev servers or tests against it. When starting
   `vp run dev` from the main checkout, always set `T3CODE_HOME=<repo>/.t3` explicitly (otherwise it

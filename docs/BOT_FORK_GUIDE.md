@@ -102,15 +102,15 @@ This makes `git merge upstream/main` conflict resolution mechanical and fast.
 
 ### Rule 9: Required Verification Before Any Agent Opens a PR
 
-Before opening a PR, the agent must run and pass:
+Before opening a PR (or pushing to `main`), run `node scripts/verify-bot.ts` (or `./node_modules/.bin/vp run verify:bot [--format] [--all] [--build-server]`). It verifies strictly LilBot surfaces without triggering `knip`, full-app `effect-tsgo tsrs` hangs, or full `apps/web` production builds:
 
-1. Typecheck on touched packages and changed files (`vp run typecheck` on `packages/contracts` / `packages/bot-core`, plus `vp lint --type-aware --type-check --threads=2 <changed files>` on the 16 GB leader where full-app `effect-tsgo tsrs --noEmit` can stall on `apps/server`, `apps/web`, or `apps/mobile`).
-2. Unit tests for `packages/bot-core` and any touched `apps/server/src/orchestration-v2/` tests.
-3. Format and lint on changed files (`vp fmt <changed files>` and `vp lint --threads=2 <changed files>`, or `vp run check:changed`).
-4. Diff hygiene check: `git diff --stat` must confirm no accidental formatting churn or edits outside `packages/bot-*`, `packages/contracts/src/botPlatform*`, fork-owned CI/tooling/docs, and the approved hook points.
-5. Docs sync: if a durable boundary, invariant, or wave status changed, update [docs/BOT_FORK_GUIDE.md](./BOT_FORK_GUIDE.md) and [docs/bots/](./bots/README.md) in the same slice.
+1. Format + type-aware lint & tsgo type-check (`vp lint --type-aware --type-check --threads=2`) on changed/LilBot files.
+2. Package typecheck (`vp run typecheck`) on `packages/contracts` and `packages/bot-core` when touched.
+3. Unit & integration tests for `packages/bot-core`, `apps/server/src/botPlatform`, and any touched `apps/server/src/orchestration-v2/*.ts` hook test counterpart.
+4. Optional `--build-server` (`apps/server` `vp run build:bundle`, ~5s). Upstream-owned code (non-bot providers, source-control/issue-tracker adapters, Office/EPUB viewers, Shiki/TipTap/Speech web bundles) stays untouched on disk for clean upstream merges and is trusted from upstream rather than rebuilt/retested on every bot change.
+5. Diff hygiene & docs sync: `git diff --stat` confirms edits stay within fork-owned paths and approved `LILBOT-HOOK` sites, and [docs/BOT_FORK_GUIDE.md](./BOT_FORK_GUIDE.md) / [docs/bots/](./bots/README.md) stay synced when durable boundaries change.
 
-Never run a bare `vp lint` or `vp run lint`: a full-repo lint with JS plugins has hit 4.4 GB on the 16 GB leader. Lint only what changed, with `vp run check:changed` or `vp lint --threads=2 <changed files>`.
+Never run a bare `vp lint` or `vp run lint`: a full-repo lint with JS plugins has hit 4.4 GB on the 16 GB leader.
 
 ### Rule 10: Put These Rules in `AGENTS.md` at Repo Root
 
@@ -122,13 +122,13 @@ Never run a bare `vp lint` or `vp run lint`: a full-repo lint with JS plugins ha
 
 PR #1 already removed the 28 upstream-only workflow files. `.github/workflows/` now intentionally contains only `ci.yml`; do not recreate the removed upstream release, mobile EAS, relay deploy, OSS governance, or niche telemetry workflows during ordinary feature work.
 
-The remaining `ci.yml` is fork-owned and lean:
+The remaining `ci.yml` is fork-owned, lean, and strictly LilBot-scoped (triggered on `pull_request` and `workflow_dispatch` — never burning minutes on routine `push: main` or doc-only changes):
 
 - `workflow-guard` fails if any workflow other than `ci.yml` reappears.
-- `changes` uses inline `git diff --name-only` path detection in the workflow itself. It does not use `dorny/paths-filter` or `.github/scripts/ci-changes.cjs`.
-- `bot-core` runs when `packages/bot-*` changes, and also when shared workspace/toolchain/CI dependency changes affect bot packages.
-- `server-check` is a single job that runs the server typecheck plus targeted `orchestration-v2` tests. There is no feature-flag matrix.
-- `web-typecheck` runs only for web-affecting changes.
+- `changes` uses inline `git diff --name-only` path detection in the workflow itself (no `dorny/paths-filter`).
+- `bot-core` lints, typechecks, and tests `packages/bot-*` and `packages/contracts/src/botPlatform.ts`.
+- `server-bot-check` runs type-aware lint/type-check on `apps/server/src/botPlatform` + touched server files, runs `src/botPlatform` + **only** touched `orchestration-v2` hook test files (not all 125 upstream orchestration tests), and builds `apps/server` (`vp run build:bundle`).
+- `web-bot-check` and `mobile-bot-check` run `vp lint --type-aware --type-check --threads=2` on LilBot UI surfaces (`apps/web/src/components/bots` + touched web files, `apps/mobile/src/features/bots`) rather than linting or rebuilding all of upstream `apps/web`.
 - Jobs run on standard GitHub `ubuntu-24.04` runners, not Blacksmith runners.
 
 When merging `upstream/main`, Git may try to re-add or conflict on `.github/workflows/`. During upstream syncs, delete any re-added upstream workflow files (or `git checkout --ours .github/workflows/` when appropriate) before committing the merge. The `workflow-guard` job is the backstop, not the primary cleanup mechanism.

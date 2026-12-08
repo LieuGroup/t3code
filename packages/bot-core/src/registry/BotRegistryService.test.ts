@@ -351,7 +351,8 @@ describe("BotRegistryService", () => {
     assert.include(first, "You are Lieu");
     assert.include(first, "/userdata/bot-workspaces/bot-1");
     assert.include(first, "bot_service_search");
-    assert.include(first, "platform owns memory");
+    assert.include(first, "bot_memory_patch");
+    assert.include(first, "frozen snapshot");
     assert.include(first, "New session divider");
     assert.notMatch(first, /\d{4}-\d{2}-\d{2}T/);
     assert.notInclude(first, "OtherBot");
