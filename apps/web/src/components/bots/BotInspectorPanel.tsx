@@ -6,6 +6,8 @@ import {
 import type {
   BotAutonomyPolicySetInput,
   BotProfile,
+  BotTrigger,
+  BotTriggerId,
   EnvironmentId,
   ScopedThreadRef,
   ThreadId,
@@ -19,6 +21,7 @@ import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
+import { toastManager } from "../ui/toast";
 import { BotAutonomyControls } from "./BotAutonomyControls";
 import { BotDecisionQueue } from "./BotDecisionQueue";
 import { BotInspectorAppAccess } from "./BotInspectorAppAccess";
@@ -263,6 +266,7 @@ function BotInspectorAutonomy({
 }) {
   const router = useRouter();
   const [saving, setSaving] = useState(false);
+  const [busyTriggerId, setBusyTriggerId] = useState<BotTriggerId | null>(null);
   const policyQuery = useEnvironmentQuery(
     botPlatformEnvironment.autonomyGetPolicy({ environmentId, input: { botId: bot.id } }),
   );
@@ -272,16 +276,81 @@ function BotInspectorAutonomy({
   const workersQuery = useEnvironmentQuery(
     botPlatformEnvironment.workersList({ environmentId, input: { botId: bot.id } }),
   );
+  const loopRunsQuery = useEnvironmentQuery(
+    botPlatformEnvironment.loopRunsList({ environmentId, input: { botId: bot.id, limit: 20 } }),
+  );
   const canSetPolicy = useAtomValue(
     botPlatformEnvironment.autonomySetPolicy.permissionAtom(environmentId),
   );
+  const canUpdateTrigger = useAtomValue(
+    botPlatformEnvironment.triggersUpdate.permissionAtom(environmentId),
+  );
+  const canRunTrigger = useAtomValue(
+    botPlatformEnvironment.triggersRunNow.permissionAtom(environmentId),
+  );
   const setPolicy = useAtomCommand(botPlatformEnvironment.autonomySetPolicy);
+  const updateTrigger = useAtomCommand(botPlatformEnvironment.triggersUpdate);
+  const runTrigger = useAtomCommand(botPlatformEnvironment.triggersRunNow);
 
   const handleUpdatePolicy = async (input: BotAutonomyPolicySetInput) => {
     if (!canSetPolicy || saving) return;
     setSaving(true);
     await setPolicy({ environmentId, input });
     setSaving(false);
+  };
+
+  const handleToggleTrigger = async (trigger: BotTrigger) => {
+    if (!canUpdateTrigger || saving) return;
+    setSaving(true);
+    await updateTrigger({
+      environmentId,
+      input: { triggerId: trigger.id, enabled: !trigger.enabled },
+    });
+    setSaving(false);
+  };
+
+  const handleRunTrigger = async (triggerId: BotTriggerId) => {
+    if (!canRunTrigger || busyTriggerId !== null) return;
+    setBusyTriggerId(triggerId);
+    const result = await runTrigger({
+      environmentId,
+      input: { botId: bot.id, triggerId },
+    });
+    setBusyTriggerId(null);
+    if (result._tag !== "Success") return;
+    const status = result.value.run.status;
+    if (status === "started") {
+      toastManager.add({
+        type: "info",
+        title: "Routine started",
+        description: `${bot.name} is running this trigger in its routine side session.`,
+      });
+    } else if (status === "skipped_noop") {
+      toastManager.add({
+        type: "info",
+        title: "No action needed",
+        description:
+          result.value.run.summary ?? "Preflight check found no work (0 LLM tokens used).",
+      });
+    } else if (status === "failed") {
+      toastManager.add({
+        type: "error",
+        title: "Routine failed",
+        description: result.value.run.summary ?? "Trigger failed before starting.",
+      });
+    } else if (status === "skipped_cooldown") {
+      toastManager.add({
+        type: "info",
+        title: "Trigger is cooling down",
+        description: "Another routine run is in flight or cooling down.",
+      });
+    } else if (status === "skipped_budget") {
+      toastManager.add({
+        type: "warning",
+        title: "Daily run cap reached",
+        description: "Raise max runs per day to run more routines today.",
+      });
+    }
   };
 
   if (policyQuery.data === null) {
@@ -297,9 +366,15 @@ function BotInspectorAutonomy({
       policy={policyQuery.data.policy}
       triggers={triggersQuery.data?.triggers ?? []}
       workers={workersQuery.data?.workers ?? []}
+      loopRuns={loopRunsQuery.data?.runs ?? []}
+      busyTriggerId={busyTriggerId}
       disabled={!canSetPolicy || saving}
       defaultExpanded={false}
       onUpdatePolicy={(input) => void handleUpdatePolicy(input)}
+      {...(canRunTrigger ? { onRunTrigger: (triggerId) => void handleRunTrigger(triggerId) } : {})}
+      {...(canUpdateTrigger
+        ? { onToggleTrigger: (trigger) => void handleToggleTrigger(trigger) }
+        : {})}
       onOpenWorkerThread={(workerThreadId) =>
         void router.navigate({
           to: "/$environmentId/$threadId",

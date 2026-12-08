@@ -1,5 +1,9 @@
 // @effect-diagnostics anyUnknownInErrorContext:off anyUnknownInRequirementsContext:off -- the JSON-RPC boundary normalizes runtime failures into protocol responses.
-import { BOT_MCP_ENDPOINT_PATH, BOT_MCP_OAUTH_CALLBACK_PATH } from "@t3tools/bot-core/constants";
+import {
+  BOT_MCP_ENDPOINT_PATH,
+  BOT_MCP_OAUTH_CALLBACK_PATH,
+  BOT_WEBHOOK_ENDPOINT_PREFIX,
+} from "@t3tools/bot-core/constants";
 import {
   handleBotMcpRequest,
   type BotSystemMcpToolCallTelemetry,
@@ -254,9 +258,65 @@ const methodNotAllowed = Effect.gen(function* () {
   });
 });
 
+const BOT_WEBHOOK_MAX_PAYLOAD_CHARS = 16_000;
+
+const webhookHandler = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const pathname = new URL(request.url, "http://127.0.0.1").pathname;
+  const rawKey = pathname.slice(BOT_WEBHOOK_ENDPOINT_PREFIX.length + 1);
+  let webhookKey = "";
+  try {
+    webhookKey = decodeURIComponent(rawKey).trim();
+  } catch {
+    return HttpServerResponse.jsonUnsafe(
+      { error: "invalid_webhook_key" },
+      { status: 400, headers: { "cache-control": "no-store" } },
+    );
+  }
+  if (webhookKey.length === 0 || webhookKey.includes("/")) {
+    return HttpServerResponse.jsonUnsafe(
+      { error: "not_found" },
+      { status: 404, headers: { "cache-control": "no-store" } },
+    );
+  }
+  const botPlatformOption = yield* Effect.serviceOption(BotPlatformServer.BotPlatformServer);
+  if (botPlatformOption._tag !== "Some") {
+    return HttpServerResponse.jsonUnsafe(
+      { error: "bot_platform_unavailable" },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
+  }
+  const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+  const trimmedBody = rawBody.trim();
+  const payload =
+    trimmedBody.length > 0 ? trimmedBody.slice(0, BOT_WEBHOOK_MAX_PAYLOAD_CHARS) : undefined;
+  const outcome = yield* Effect.result(
+    botPlatformOption.value.triggerWebhook({ webhookKey, payload }),
+  );
+  if (Result.isFailure(outcome)) {
+    const detail = outcome.failure.message.toLowerCase();
+    const status = detail.includes("does not exist") ? 404 : 500;
+    return HttpServerResponse.jsonUnsafe(
+      { error: status === 404 ? "not_found" : "webhook_failed" },
+      { status, headers: { "cache-control": "no-store" } },
+    );
+  }
+  if (outcome.success.status === "disabled") {
+    return HttpServerResponse.jsonUnsafe(
+      { status: "disabled", runId: null },
+      { status: 409, headers: { "cache-control": "no-store" } },
+    );
+  }
+  return HttpServerResponse.jsonUnsafe(outcome.success, {
+    status: 202,
+    headers: { "cache-control": "no-store" },
+  });
+});
+
 export const layer = Layer.mergeAll(
   HttpRouter.add("POST", BOT_MCP_ENDPOINT_PATH, handler),
   HttpRouter.add("GET", BOT_MCP_ENDPOINT_PATH, methodNotAllowed),
   HttpRouter.add("DELETE", BOT_MCP_ENDPOINT_PATH, methodNotAllowed),
   HttpRouter.add("GET", BOT_MCP_OAUTH_CALLBACK_PATH, oauthCallbackHandler),
+  HttpRouter.add("POST", `${BOT_WEBHOOK_ENDPOINT_PREFIX}/:webhookKey`, webhookHandler),
 );

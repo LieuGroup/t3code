@@ -24,6 +24,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import type * as Statement from "effect/sql/Statement";
 
+import { BOT_ROUTINE_SESSION_TITLE } from "../constants.ts";
 import { ensureBotRegistrySchema } from "../registry/schema.ts";
 
 export class BotSessionStorageError extends Schema.TaggedError<BotSessionStorageError>()(
@@ -148,6 +149,16 @@ export class BotSessionService extends Context.Service<
     readonly attachSideSession: (
       input: BotAttachSideSessionInput,
     ) => Effect.Effect<BotSession, BotSessionError>;
+    readonly findActiveRoutineSession: (
+      botId: BotId,
+    ) => Effect.Effect<Option.Option<BotSession>, BotSessionError>;
+    readonly listExpiredRoutineSessions: (
+      olderThanIso: string,
+    ) => Effect.Effect<ReadonlyArray<BotSession>, BotSessionError>;
+    readonly archiveSession: (input: {
+      readonly sessionId: BotSessionId;
+      readonly endedAt?: string | undefined;
+    }) => Effect.Effect<void, BotSessionError>;
     readonly registerReviewSession: (
       input: BotRegisterReviewSessionInput,
     ) => Effect.Effect<BotSession, BotSessionError>;
@@ -397,6 +408,56 @@ const make = Effect.gen(function* () {
       );
     },
     (effect, input) => effect.pipe(mapStorageErrors("attachSideSession", input.botId)),
+  );
+
+  const findActiveRoutineSession: BotSessionService["Service"]["findActiveRoutineSession"] =
+    Effect.fn("BotSessionService.findActiveRoutineSession")(
+      function* (botId: BotId) {
+        const rows = yield* sql<BotSessionRow>`
+          SELECT * FROM bot_sessions
+          WHERE bot_id = ${botId}
+            AND kind = 'side'
+            AND title = ${BOT_ROUTINE_SESSION_TITLE}
+            AND ended_at IS NULL
+          ORDER BY started_at DESC, id DESC
+          LIMIT 1
+        `;
+        const row = rows[0];
+        return row === undefined
+          ? Option.none<BotSession>()
+          : Option.some(yield* decodeSessionRow(row));
+      },
+      (effect, botId) => effect.pipe(mapStorageErrors("findActiveRoutineSession", botId)),
+    );
+
+  const listExpiredRoutineSessions: BotSessionService["Service"]["listExpiredRoutineSessions"] =
+    Effect.fn("BotSessionService.listExpiredRoutineSessions")(
+      function* (olderThanIso: string) {
+        const rows = yield* sql<BotSessionRow>`
+          SELECT * FROM bot_sessions
+          WHERE kind = 'side'
+            AND title = ${BOT_ROUTINE_SESSION_TITLE}
+            AND ended_at IS NULL
+            AND started_at <= ${olderThanIso}
+          ORDER BY started_at ASC, id ASC
+        `;
+        return yield* Effect.forEach(rows, (row) => decodeSessionRow(row));
+      },
+      mapStorageErrors("listExpiredRoutineSessions", null),
+    );
+
+  const archiveSession: BotSessionService["Service"]["archiveSession"] = Effect.fn(
+    "BotSessionService.archiveSession",
+  )(
+    function* (input: { readonly sessionId: BotSessionId; readonly endedAt?: string | undefined }) {
+      const endedAt = input.endedAt ?? (yield* nowIso());
+      yield* sql`
+        UPDATE bot_sessions
+        SET ended_at = ${endedAt}, end_reason = 'archived', pending_fresh_context = 0
+        WHERE id = ${input.sessionId} AND ended_at IS NULL
+      `;
+    },
+    (effect, input) => effect.pipe(mapStorageErrors("archiveSession", input.sessionId)),
   );
 
   const registerReviewSession: BotSessionService["Service"]["registerReviewSession"] = Effect.fn(
@@ -666,6 +727,9 @@ const make = Effect.gen(function* () {
     getMainConversation,
     startNewSession,
     attachSideSession,
+    findActiveRoutineSession,
+    listExpiredRoutineSessions,
+    archiveSession,
     registerReviewSession,
     getSessionByThreadId,
     consumePendingFreshContext,

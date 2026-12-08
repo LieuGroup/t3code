@@ -895,6 +895,67 @@ describe("callToolForBot", () => {
     ),
   );
 
+  itEffect("falls back to a live routine side session when the main thread is idle", () =>
+    withMockMcpServer(directHandler, (server) =>
+      Effect.gen(function* () {
+        const sessions = makeMcpSessions();
+        const mainThreadId = ThreadId.make("thread:project:project%3Abot%3Abot-bridge:main-idle");
+        const routineThreadId = ThreadId.make(
+          "thread:project:project%3Abot%3Abot-bridge:routine-live",
+        );
+        const liveProvider = ProviderInstanceId.make("pi");
+        const bridge = makeBotT3AppBridge({
+          registry: registryFor(access("work")),
+          port: server.port,
+          sessions: {
+            getMainConversation: () =>
+              Effect.succeed({
+                activeSessionId: "sess-main",
+                sessions: [{ id: "sess-main", threadId: mainThreadId }],
+              }),
+            findActiveRoutineSession: () =>
+              Effect.succeed({ _tag: "Some" as const, value: { threadId: routineThreadId } }),
+          },
+          threads: {
+            getShellSnapshot: () => Effect.succeed({ threads: [] }),
+            getThreadShell: (threadId) =>
+              Effect.succeed(
+                threadId === mainThreadId
+                  ? {
+                      id: mainThreadId,
+                      projectId: botProjectId,
+                      archivedAt: null,
+                      deletedAt: null,
+                      activeRunId: null,
+                      providerInstanceId: liveProvider,
+                    }
+                  : threadId === routineThreadId
+                    ? {
+                        id: routineThreadId,
+                        projectId: botProjectId,
+                        archivedAt: null,
+                        deletedAt: null,
+                        activeRunId: "run-routine-1",
+                        providerInstanceId: liveProvider,
+                      }
+                    : null,
+              ),
+          },
+          mcpSessions: sessions.service,
+        });
+
+        const result = yield* bridge.callToolForBot({
+          botId,
+          toolName: "t3_project_list",
+          arguments: {},
+        });
+        assert.equal(result.status, "ok");
+        assert.deepEqual(sessions.issuedThreadIds, [routineThreadId]);
+        assert.deepEqual(sessions.issuedProviderInstanceIds, [liveProvider]);
+      }),
+    ),
+  );
+
   itEffect(
     "defaults t3_thread_launch projectId/coderModelSelection and auto-tracks workers",
     () => {

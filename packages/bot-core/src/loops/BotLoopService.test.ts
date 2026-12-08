@@ -769,4 +769,61 @@ describe("BotLoopService", () => {
       assert.strictEqual(afterFinish.status, "started");
     }).pipe(Effect.provide(testLayer())),
   );
+
+  it.effect(
+    "stores preflightCommand, binds routine worker threads, and excludes skipped_noop from daily budget",
+    () =>
+      Effect.gen(function* () {
+        const loops = yield* BotLoopService;
+        const created = yield* loops.createTrigger({
+          botId: botA,
+          name: "ci-watch",
+          kind: "interval",
+          prompt: "Inspect failures.",
+          preflightCommand: "test -f alert.flag",
+          everyMinutes: 15,
+        });
+        assert.strictEqual(created.preflightCommand, "test -f alert.flag");
+
+        const updated = yield* loops.updateTrigger({
+          triggerId: created.id,
+          preflightCommand: "test -s queue.json",
+        });
+        assert.strictEqual(updated.preflightCommand, "test -s queue.json");
+
+        // With daily cap = 1, a run finished as skipped_noop must not consume the LLM budget.
+        const first = yield* loops.runNow({
+          botId: botA,
+          triggerId: created.id,
+          nowIso: monday,
+          maxRunsPerDay: 1,
+        });
+        assert.strictEqual(first.status, "started");
+        const routineThreadId = "thread:routine-side-1" as ThreadId;
+        const bound = yield* loops.setLoopRunWorkerThread({
+          runId: first.run.id,
+          workerThreadId: routineThreadId,
+        });
+        assert.strictEqual(bound.workerThreadId, routineThreadId);
+        const foundActive = yield* loops.findActiveLoopRunByWorkerThread(routineThreadId);
+        assert.strictEqual(foundActive?.id, first.run.id);
+
+        yield* loops.finishLoopRun({
+          runId: first.run.id,
+          status: "skipped_noop",
+          summary: "0-token preflight no-op",
+          notifiedUser: false,
+          finishedAt: "2026-01-05T09:00:02.000Z",
+        });
+        assert.isNull(yield* loops.findActiveLoopRunByWorkerThread(routineThreadId));
+
+        const second = yield* loops.runNow({
+          botId: botA,
+          triggerId: created.id,
+          nowIso: "2026-01-05T09:05:00.000Z",
+          maxRunsPerDay: 1,
+        });
+        assert.strictEqual(second.status, "started");
+      }).pipe(Effect.provide(testLayer())),
+  );
 });

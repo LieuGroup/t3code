@@ -78,6 +78,20 @@ The platform already establishes the core invariants that later superapp layers 
   history, and wakes the owning bot's active thread via `ThreadManagementService.sendToThread`
   (`mode: "queue"`, 1.5 s per-bot batching) while surfacing clickable worker links in the Bot
   Inspector.
+- **Closed-loop routines, 0-token preflight, decision wakeups, and MilestoneHub push.**
+  Recurring triggers (`interval`, `fixed_time`) and webhook triggers (`POST /bot/hooks/:webhookKey`
+  in [BotMcpRoute.ts](../../apps/server/src/botPlatform/BotMcpRoute.ts)) run an optional bounded
+  shell `preflightCommand` ([BotLoopPreflight.ts](../../apps/server/src/botPlatform/BotLoopPreflight.ts))
+  inside the bot workspace first: non-zero exits settle immediately as `skipped_noop` (0 LLM tokens,
+  excluded from daily `maxRunsPerDay` caps), while exit 0 passes stdout into a dedicated reusable
+  routine `side` session (`kind: "side"`, `title: "Routine"`, preferring `loopModelSelection`) that
+  keeps main chat clean, indexes history under `source: "routine"`, and auto-archives/rotates after
+  3 days. Quiet `NO_ACTION:` replies stay silent; `NOTIFY:` replies, failures, or opened Decision
+  Cards mark the bot unread, publish to upstream
+  [MilestoneHub.ts](../../apps/server/src/milestones/MilestoneHub.ts), and escalate concisely to
+  the main conversation. Resolving a Decision Card (`decisionsResolve`) wakes the owning bot thread
+  with the resolution, user note, and any platform-executed MCP tool outcome, while publishing
+  `thread.input_resolved` to `MilestoneHub`.
 - **Self-analytics usage log.** Bot lifecycle, cockpit, decision, loop, and MCP tool events land in
   the `bot_usage_events` SQLite table plus a `<stateDir>/bot-usage-events.jsonl` NDJSON mirror
   (`0600`, scrubbed metadata only — no prompts, secrets, or raw tool arguments) via

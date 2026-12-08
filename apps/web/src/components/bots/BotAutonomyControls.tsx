@@ -3,12 +3,22 @@ import {
   type BotAutonomyLevel,
   type BotAutonomyPolicy,
   type BotAutonomyPolicySetInput,
+  type BotLoopRun,
+  type BotLoopRunStatus,
   type BotTrackedWorker,
   type BotTrackedWorkerState,
   type BotTrigger,
+  type BotTriggerId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { ChevronDownIcon, ChevronRightIcon, LockIcon, PlusIcon, XIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  LockIcon,
+  PlayIcon,
+  PlusIcon,
+  XIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../ui/badge";
@@ -69,6 +79,23 @@ const WORKER_STATE_BADGES: Readonly<
   cancelled: { label: "Cancelled", variant: "secondary" },
 };
 
+const LOOP_RUN_STATUS_BADGES: Readonly<
+  Record<
+    BotLoopRunStatus,
+    {
+      readonly label: string;
+      readonly variant: "info" | "warning" | "success" | "error" | "secondary";
+    }
+  >
+> = {
+  started: { label: "Running", variant: "info" },
+  completed: { label: "Done", variant: "success" },
+  failed: { label: "Failed", variant: "error" },
+  skipped_noop: { label: "No-op (0 tok)", variant: "secondary" },
+  skipped_cooldown: { label: "Cooldown", variant: "secondary" },
+  skipped_budget: { label: "Cap reached", variant: "warning" },
+};
+
 const isActiveWorker = (worker: BotTrackedWorker): boolean =>
   worker.state === "running" || worker.state === "waiting_approval";
 
@@ -76,9 +103,13 @@ export interface BotAutonomyControlsProps {
   readonly policy: BotAutonomyPolicy;
   readonly triggers: ReadonlyArray<BotTrigger>;
   readonly workers: ReadonlyArray<BotTrackedWorker>;
+  readonly loopRuns?: ReadonlyArray<BotLoopRun>;
+  readonly busyTriggerId?: BotTriggerId | null;
   readonly disabled?: boolean;
   readonly defaultExpanded?: boolean;
   readonly onUpdatePolicy: (input: BotAutonomyPolicySetInput) => void;
+  readonly onRunTrigger?: (triggerId: BotTriggerId) => void;
+  readonly onToggleTrigger?: (trigger: BotTrigger) => void;
   readonly onOpenWorkerThread?: (workerThreadId: ThreadId) => void;
 }
 
@@ -86,9 +117,13 @@ export function BotAutonomyControls({
   policy,
   triggers,
   workers,
+  loopRuns = [],
+  busyTriggerId = null,
   disabled = false,
   defaultExpanded = true,
   onUpdatePolicy,
+  onRunTrigger,
+  onToggleTrigger,
   onOpenWorkerThread,
 }: BotAutonomyControlsProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -107,6 +142,12 @@ export function BotAutonomyControls({
       : policy.maxRunsPerDay;
 
   const enabledTriggersCount = triggers.filter((trigger) => trigger.enabled).length;
+  const latestRunByTriggerId = new Map<BotTriggerId, BotLoopRun>();
+  for (const run of loopRuns) {
+    if (run.triggerId !== null && !latestRunByTriggerId.has(run.triggerId)) {
+      latestRunByTriggerId.set(run.triggerId, run);
+    }
+  }
   const activeWorkers = workers.filter(isActiveWorker);
   const visibleWorkers =
     activeWorkers.length > 0
@@ -397,19 +438,81 @@ export function BotAutonomyControls({
               </p>
             ) : (
               <ul className="flex flex-col gap-1.5" data-slot="bot-autonomy-triggers">
-                {triggers.map((trigger) => (
-                  <li key={trigger.id} className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-foreground">{trigger.name}</span>
-                      <span className="truncate text-2xs text-muted-foreground">
-                        {describeTrigger(trigger)}
-                      </span>
-                    </div>
-                    <Badge variant={trigger.enabled ? "success" : "secondary"} size="sm">
-                      {trigger.enabled ? "On" : "Paused"}
-                    </Badge>
-                  </li>
-                ))}
+                {triggers.map((trigger) => {
+                  const latestRun = latestRunByTriggerId.get(trigger.id);
+                  const latestBadge =
+                    latestRun !== undefined ? LOOP_RUN_STATUS_BADGES[latestRun.status] : null;
+                  const scheduleLabel = trigger.preflightCommand
+                    ? `${describeTrigger(trigger)} · 0-tok preflight`
+                    : describeTrigger(trigger);
+                  const isBusy = busyTriggerId === trigger.id;
+                  const routineThreadId = latestRun?.workerThreadId ?? null;
+                  return (
+                    <li key={trigger.id} className="flex flex-col gap-1 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-foreground">{trigger.name}</span>
+                          <span className="truncate text-2xs text-muted-foreground">
+                            {scheduleLabel}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {onRunTrigger !== undefined ? (
+                            <Button
+                              size="micro"
+                              variant="ghost-muted"
+                              disabled={disabled || busyTriggerId !== null}
+                              aria-label={`Run ${trigger.name} now`}
+                              onClick={() => onRunTrigger(trigger.id)}
+                            >
+                              <PlayIcon className="size-2.5" />
+                              {isBusy ? "Running…" : "Run"}
+                            </Button>
+                          ) : null}
+                          {onToggleTrigger !== undefined ? (
+                            <button
+                              type="button"
+                              disabled={disabled}
+                              aria-label={
+                                trigger.enabled ? `Pause ${trigger.name}` : `Enable ${trigger.name}`
+                              }
+                              onClick={() => onToggleTrigger(trigger)}
+                              className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Badge variant={trigger.enabled ? "success" : "secondary"} size="sm">
+                                {trigger.enabled ? "On" : "Paused"}
+                              </Badge>
+                            </button>
+                          ) : (
+                            <Badge variant={trigger.enabled ? "success" : "secondary"} size="sm">
+                              {trigger.enabled ? "On" : "Paused"}
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                      {latestRun !== undefined && latestBadge !== null ? (
+                        <div className="flex items-center justify-between gap-2 ps-1 text-2xs text-muted-foreground">
+                          {routineThreadId !== null && onOpenWorkerThread !== undefined ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenWorkerThread(routineThreadId)}
+                              className="min-w-0 flex-1 cursor-pointer truncate text-left hover:text-foreground hover:underline"
+                            >
+                              {latestRun.summary ?? "Open routine worker session"}
+                            </button>
+                          ) : (
+                            <span className="min-w-0 flex-1 truncate">
+                              {latestRun.summary ?? "Last run"}
+                            </span>
+                          )}
+                          <Badge variant={latestBadge.variant} size="sm">
+                            {latestBadge.label}
+                          </Badge>
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

@@ -154,6 +154,19 @@ function ConnectedBotCockpit({
         title: "Loop run started",
         description: `${bot.name} is running this trigger in the background.`,
       });
+    } else if (result.value.run.status === "skipped_noop") {
+      toastManager.add({
+        type: "info",
+        title: "No action needed",
+        description:
+          result.value.run.summary ?? "Preflight check found no work (0 LLM tokens used).",
+      });
+    } else if (result.value.run.status === "failed") {
+      toastManager.add({
+        type: "error",
+        title: "Loop run failed",
+        description: result.value.run.summary ?? "This trigger failed before completing.",
+      });
     } else if (result.value.run.status === "skipped_cooldown") {
       toastManager.add({
         type: "info",

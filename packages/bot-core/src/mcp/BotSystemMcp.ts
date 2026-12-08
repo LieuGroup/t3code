@@ -138,6 +138,7 @@ export interface BotSystemMcpRuntime {
     readonly kind: string;
     readonly enabled?: boolean | undefined;
     readonly prompt: string;
+    readonly preflightCommand?: string | null | undefined;
     readonly everyMinutes?: number | undefined;
     readonly timeOfDay?: string | undefined;
     readonly weekdays?: ReadonlyArray<number> | undefined;
@@ -149,6 +150,7 @@ export interface BotSystemMcpRuntime {
     readonly name?: string | undefined;
     readonly enabled?: boolean | undefined;
     readonly prompt?: string | undefined;
+    readonly preflightCommand?: string | null | undefined;
     readonly everyMinutes?: number | null | undefined;
     readonly timeOfDay?: string | null | undefined;
     readonly weekdays?: ReadonlyArray<number> | undefined;
@@ -335,7 +337,7 @@ const fullTools = [
   {
     name: "bot_trigger",
     description:
-      "List, create, update, or delete this bot's recurring scheduled or webhook loops. Use proactively when the user asks for periodic checks, daily briefings, or automated routines.",
+      "List, create, update, or delete this bot's recurring scheduled or webhook loops. Use proactively when the user asks for periodic checks, daily briefings, or automated routines. Optional `preflightCommand` runs a fast 0-token shell check in the bot workspace before waking the LLM (exit 0 proceeds with stdout attached; non-zero skips at 0 token cost).",
     inputSchema: objectSchema(
       {
         action: { type: "string", enum: ["list", "create", "update", "delete"] },
@@ -347,6 +349,7 @@ const fullTools = [
         },
         enabled: { type: "boolean" },
         prompt: text,
+        preflightCommand: { type: ["string", "null"] },
         everyMinutes: { type: "integer", minimum: 1 },
         timeOfDay: text,
         weekdays: { type: "array", items: { type: "integer", minimum: 0, maximum: 6 } },
@@ -949,6 +952,7 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
               name,
               kind,
               prompt,
+              preflightCommand: optionalNullableString(args.preflightCommand),
               enabled: optionalBoolean(args.enabled),
               everyMinutes: optionalPositiveInt(args.everyMinutes),
               timeOfDay: optionalString(args.timeOfDay),
@@ -971,6 +975,7 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
               name: optionalString(args.name),
               enabled: optionalBoolean(args.enabled),
               prompt: optionalString(args.prompt),
+              preflightCommand: optionalNullableString(args.preflightCommand),
               everyMinutes: optionalNullablePositiveInt(args.everyMinutes),
               timeOfDay: optionalNullableString(args.timeOfDay),
               weekdays: optionalWeekdays(args.weekdays),

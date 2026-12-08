@@ -10,3 +10,6 @@ export const BOT_WORKSPACE_DIR_MODE = 0o700;
 export const BOT_CREDENTIAL_FILE_MODE = 0o600;
 export const BOT_MCP_ENDPOINT_PATH = "/bot/mcp";
 export const BOT_MCP_OAUTH_CALLBACK_PATH = "/bot/mcp/oauth/callback";
+export const BOT_WEBHOOK_ENDPOINT_PREFIX = "/bot/hooks";
+export const BOT_ROUTINE_SESSION_TITLE = "Routine";
+export const BOT_ROUTINE_SESSION_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;

@@ -155,6 +155,13 @@ export class BotLoopService extends Context.Service<
     readonly finishLoopRun: (
       input: BotLoopFinishRunInput,
     ) => Effect.Effect<BotLoopRun, BotLoopError>;
+    readonly setLoopRunWorkerThread: (input: {
+      readonly runId: BotLoopRunId;
+      readonly workerThreadId: ThreadId;
+    }) => Effect.Effect<BotLoopRun, BotLoopError>;
+    readonly findActiveLoopRunByWorkerThread: (
+      workerThreadId: ThreadId,
+    ) => Effect.Effect<BotLoopRun | null, BotLoopError>;
     readonly listLoopRuns: (
       input: BotLoopRunListInput,
     ) => Effect.Effect<BotLoopRunListResult, BotLoopError>;
@@ -236,6 +243,7 @@ interface BotTriggerRow {
   readonly kind: string;
   readonly enabled: number;
   readonly prompt: string;
+  readonly preflight_command: string | null;
   readonly every_minutes: number | null;
   readonly time_of_day: string | null;
   readonly weekdays_json: string | null;
@@ -295,6 +303,7 @@ const decodeTriggerRow = Effect.fnUntraced(function* (row: BotTriggerRow) {
     kind: row.kind,
     enabled: row.enabled === 1,
     prompt: row.prompt,
+    preflightCommand: row.preflight_command ?? null,
     everyMinutes: row.every_minutes,
     timeOfDay: row.time_of_day,
     weekdays: parseWeekdays(row.weekdays_json),
@@ -450,7 +459,7 @@ const make = Effect.gen(function* () {
       SELECT COUNT(*) AS count FROM bot_loop_runs
       WHERE bot_id = ${botId}
         AND started_at > ${sinceIso}
-        AND status NOT IN ('skipped_cooldown', 'skipped_budget')
+        AND status NOT IN ('skipped_noop', 'skipped_cooldown', 'skipped_budget')
     `;
     return rows[0]?.count ?? 0;
   });
@@ -529,6 +538,7 @@ const make = Effect.gen(function* () {
         kind: input.kind,
         enabled: enabled ? 1 : 0,
         prompt: input.prompt,
+        preflight_command: input.preflightCommand ?? null,
         every_minutes: everyMinutes,
         time_of_day: timeOfDay,
         weekdays_json: encodeWeekdaysJson(weekdays),
@@ -541,13 +551,14 @@ const make = Effect.gen(function* () {
       };
       yield* sql`
         INSERT INTO bot_triggers (
-          id, bot_id, name, kind, enabled, prompt, every_minutes, time_of_day, weekdays_json,
-          webhook_key, cooldown_seconds, last_triggered_at, next_run_at, created_at, updated_at
+          id, bot_id, name, kind, enabled, prompt, preflight_command, every_minutes, time_of_day,
+          weekdays_json, webhook_key, cooldown_seconds, last_triggered_at, next_run_at, created_at,
+          updated_at
         ) VALUES (
           ${row.id}, ${row.bot_id}, ${row.name}, ${row.kind}, ${row.enabled}, ${row.prompt},
-          ${row.every_minutes}, ${row.time_of_day}, ${row.weekdays_json}, ${row.webhook_key},
-          ${row.cooldown_seconds}, ${row.last_triggered_at}, ${row.next_run_at}, ${row.created_at},
-          ${row.updated_at}
+          ${row.preflight_command}, ${row.every_minutes}, ${row.time_of_day}, ${row.weekdays_json},
+          ${row.webhook_key}, ${row.cooldown_seconds}, ${row.last_triggered_at}, ${row.next_run_at},
+          ${row.created_at}, ${row.updated_at}
         )
       `;
       return yield* decodeTriggerRow(row);
@@ -564,6 +575,8 @@ const make = Effect.gen(function* () {
         name: input.name ?? row.name,
         enabled: input.enabled ?? row.enabled === 1,
         prompt: input.prompt ?? row.prompt,
+        preflightCommand:
+          input.preflightCommand !== undefined ? input.preflightCommand : row.preflight_command,
         everyMinutes: input.everyMinutes !== undefined ? input.everyMinutes : row.every_minutes,
         timeOfDay: input.timeOfDay !== undefined ? input.timeOfDay : row.time_of_day,
         weekdays: input.weekdays !== undefined ? input.weekdays : parseWeekdays(row.weekdays_json),
@@ -597,6 +610,7 @@ const make = Effect.gen(function* () {
       yield* sql`
         UPDATE bot_triggers
         SET name = ${merged.name}, enabled = ${merged.enabled ? 1 : 0}, prompt = ${merged.prompt},
+            preflight_command = ${merged.preflightCommand},
             every_minutes = ${merged.everyMinutes}, time_of_day = ${merged.timeOfDay},
             weekdays_json = ${encodeWeekdaysJson(merged.weekdays)}, webhook_key = ${merged.webhookKey},
             cooldown_seconds = ${merged.cooldownSeconds}, next_run_at = ${nextRunAt},
@@ -608,6 +622,7 @@ const make = Effect.gen(function* () {
         name: merged.name,
         enabled: merged.enabled ? 1 : 0,
         prompt: merged.prompt,
+        preflight_command: merged.preflightCommand,
         every_minutes: merged.everyMinutes,
         time_of_day: merged.timeOfDay,
         weekdays_json: encodeWeekdaysJson(merged.weekdays),
@@ -920,6 +935,47 @@ const make = Effect.gen(function* () {
     (effect, input) => effect.pipe(mapStorageErrors("finishLoopRun", input.runId)),
   );
 
+  const setLoopRunWorkerThread: BotLoopService["Service"]["setLoopRunWorkerThread"] = Effect.fn(
+    "BotLoopService.setLoopRunWorkerThread",
+  )(
+    function* (input: { readonly runId: BotLoopRunId; readonly workerThreadId: ThreadId }) {
+      const rows = yield* sql<BotLoopRunRow>`
+        SELECT * FROM bot_loop_runs WHERE id = ${input.runId} LIMIT 1
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        return yield* new BotLoopNotFoundError({ entityKind: "loop run", entityId: input.runId });
+      }
+      yield* sql`
+        UPDATE bot_loop_runs
+        SET worker_thread_id = ${input.workerThreadId}
+        WHERE id = ${input.runId}
+      `;
+      return yield* decodeLoopRunRow({
+        ...row,
+        worker_thread_id: input.workerThreadId,
+      });
+    },
+    (effect, input) => effect.pipe(mapStorageErrors("setLoopRunWorkerThread", input.runId)),
+  );
+
+  const findActiveLoopRunByWorkerThread: BotLoopService["Service"]["findActiveLoopRunByWorkerThread"] =
+    Effect.fn("BotLoopService.findActiveLoopRunByWorkerThread")(
+      function* (workerThreadId: ThreadId) {
+        const rows = yield* sql<BotLoopRunRow>`
+          SELECT * FROM bot_loop_runs
+          WHERE worker_thread_id = ${workerThreadId}
+            AND status = 'started'
+          ORDER BY started_at DESC, id DESC
+          LIMIT 1
+        `;
+        const row = rows[0];
+        return row === undefined ? null : yield* decodeLoopRunRow(row);
+      },
+      (effect, workerThreadId) =>
+        effect.pipe(mapStorageErrors("findActiveLoopRunByWorkerThread", workerThreadId)),
+    );
+
   const listLoopRuns: BotLoopService["Service"]["listLoopRuns"] = Effect.fn(
     "BotLoopService.listLoopRuns",
   )(
@@ -1086,6 +1142,8 @@ const make = Effect.gen(function* () {
     triggerWebhook,
     runNow,
     finishLoopRun,
+    setLoopRunWorkerThread,
+    findActiveLoopRunByWorkerThread,
     listLoopRuns,
     trackWorkerThread,
     listTrackedWorkers,

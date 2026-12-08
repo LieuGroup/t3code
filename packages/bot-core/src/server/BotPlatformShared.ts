@@ -24,7 +24,11 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Stream from "effect/Stream";
 
 import { writeBotCredentialFile } from "../credentials.ts";
-import { BOT_MCP_ENDPOINT_PATH, BOT_WORKSPACE_DIR_MODE } from "../constants.ts";
+import {
+  BOT_MCP_ENDPOINT_PATH,
+  BOT_ROUTINE_SESSION_TITLE,
+  BOT_WORKSPACE_DIR_MODE,
+} from "../constants.ts";
 import {
   mintBotMcpToken,
   verifyBotMcpToken,
@@ -118,18 +122,44 @@ export interface BotWorkerWakeupEvent {
   readonly occurredAt: string;
 }
 
+export interface BotRoutineTurnCompletedEvent {
+  readonly botId: BotId;
+  readonly threadId: ThreadId;
+  readonly assistantText: string;
+  readonly occurredAt: string;
+}
+
+export interface BotRoutineRunFailedEvent {
+  readonly botId: BotId;
+  readonly threadId: ThreadId;
+  readonly state: "failed" | "cancelled";
+  readonly occurredAt: string;
+}
+
+export interface BotDecisionPendingEvent {
+  readonly botId: BotId;
+  readonly decisionId: string;
+  readonly threadId: ThreadId | null;
+  readonly title: string;
+  readonly createdAt: string;
+}
+
 export interface BotWorkerLifecycleDelegate {
   readonly readWorkerSummary?: (input: {
     readonly workerThreadId: ThreadId;
     readonly state: BotTrackedWorkerState;
   }) => Effect.Effect<string | null>;
   readonly notifyBot?: (event: BotWorkerWakeupEvent) => Effect.Effect<void>;
+  readonly onRoutineTurnCompleted?: (event: BotRoutineTurnCompletedEvent) => Effect.Effect<void>;
+  readonly onRoutineRunFailed?: (event: BotRoutineRunFailedEvent) => Effect.Effect<void>;
+  readonly onDecisionPending?: (event: BotDecisionPendingEvent) => Effect.Effect<void>;
 }
 
 /**
- * Late-bound registry allowing `BotPlatformServer` (which holds `ProjectionStoreV2` and
- * `ThreadManagementService`) to extract worker summaries and wake the owning bot thread without
- * coupling `bot-core` to server orchestration.
+ * Late-bound registry allowing `BotPlatformServer` (which holds `ProjectionStoreV2`,
+ * `ThreadManagementService`, and `MilestoneHub`) to extract worker summaries, settle routine
+ * side-session runs, emit decision milestones, and wake the owning bot thread without coupling
+ * `bot-core` to server orchestration.
  */
 export class BotWorkerLifecycleRegistry extends Context.Service<
   BotWorkerLifecycleRegistry,
@@ -140,6 +170,9 @@ export class BotWorkerLifecycleRegistry extends Context.Service<
       readonly state: BotTrackedWorkerState;
     }) => Effect.Effect<string | null>;
     readonly notifyBot: (event: BotWorkerWakeupEvent) => Effect.Effect<void>;
+    readonly onRoutineTurnCompleted: (event: BotRoutineTurnCompletedEvent) => Effect.Effect<void>;
+    readonly onRoutineRunFailed: (event: BotRoutineRunFailedEvent) => Effect.Effect<void>;
+    readonly onDecisionPending: (event: BotDecisionPendingEvent) => Effect.Effect<void>;
   }
 >()("@t3tools/bot-core/server/BotPlatformShared/BotWorkerLifecycleRegistry") {}
 
@@ -165,6 +198,30 @@ export const layerWorkerLifecycleRegistry = Layer.effect(
           yield* delegate.notifyBot(event);
         }
       }),
+      onRoutineTurnCompleted: Effect.fn("BotWorkerLifecycleRegistry.onRoutineTurnCompleted")(
+        function* (event) {
+          const delegate = yield* Ref.get(ref);
+          if (delegate?.onRoutineTurnCompleted !== undefined) {
+            yield* delegate.onRoutineTurnCompleted(event);
+          }
+        },
+      ),
+      onRoutineRunFailed: Effect.fn("BotWorkerLifecycleRegistry.onRoutineRunFailed")(
+        function* (event) {
+          const delegate = yield* Ref.get(ref);
+          if (delegate?.onRoutineRunFailed !== undefined) {
+            yield* delegate.onRoutineRunFailed(event);
+          }
+        },
+      ),
+      onDecisionPending: Effect.fn("BotWorkerLifecycleRegistry.onDecisionPending")(
+        function* (event) {
+          const delegate = yield* Ref.get(ref);
+          if (delegate?.onDecisionPending !== undefined) {
+            yield* delegate.onDecisionPending(event);
+          }
+        },
+      ),
     });
   }),
 );
@@ -435,11 +492,15 @@ export const layerHooks = Layer.effect(
       const session = yield* sessions.getSessionByThreadId(input.threadId);
       if (Option.isNone(session) || session.value.kind === "review") return;
       const occurredAt = input.occurredAt ?? DateTime.formatIso(yield* DateTime.now);
+      const isRoutineSession =
+        session.value.kind === "side" && session.value.title === BOT_ROUTINE_SESSION_TITLE;
+      const historySource = isRoutineSession ? ("routine" as const) : ("interactive" as const);
       if (input.userText.trim().length > 0) {
         yield* sessions.indexHistoryTurn({
           sessionId: session.value.id,
           botId: session.value.botId,
           role: "user",
+          source: historySource,
           text: input.userText,
           occurredAt,
         });
@@ -449,18 +510,30 @@ export const layerHooks = Layer.effect(
           sessionId: session.value.id,
           botId: session.value.botId,
           role: "assistant",
+          source: historySource,
           text: input.assistantText,
           occurredAt,
         });
       }
-      yield* reviewer.enqueueTurn({
-        botId: session.value.botId,
-        threadId: input.threadId,
-        turnId: input.turnId,
-        userText: input.userText,
-        assistantText: input.assistantText,
-        occurredAt,
-      });
+      if (!isRoutineSession) {
+        yield* reviewer.enqueueTurn({
+          botId: session.value.botId,
+          threadId: input.threadId,
+          turnId: input.turnId,
+          userText: input.userText,
+          assistantText: input.assistantText,
+          occurredAt,
+        });
+      } else if (Option.isSome(workerLifecycleOption)) {
+        yield* workerLifecycleOption.value
+          .onRoutineTurnCompleted({
+            botId: session.value.botId,
+            threadId: input.threadId,
+            assistantText: input.assistantText,
+            occurredAt,
+          })
+          .pipe(Effect.ignore);
+      }
       // Character counts only; message bodies never enter usage telemetry.
       yield* trackUsage({
         surface: "server",
@@ -505,10 +578,29 @@ export const layerHooks = Layer.effect(
       recordCompletedTurn,
       recordWorkerThreadMilestone: Effect.fn("BotPlatformHooks.recordWorkerThreadMilestone")(
         function* (input) {
-          // Worker threads are ordinary non-bot threads; a bot's own session thread never
-          // produces worker milestones.
+          // Worker threads are ordinary non-bot threads; routine side sessions settle their own
+          // loop run when a run fails or is cancelled, while main bot sessions never emit worker
+          // milestones.
           const session = yield* sessions.getSessionByThreadId(input.threadId);
-          if (Option.isSome(session)) return;
+          if (Option.isSome(session)) {
+            if (
+              session.value.kind === "side" &&
+              session.value.title === BOT_ROUTINE_SESSION_TITLE &&
+              (input.state === "failed" || input.state === "cancelled") &&
+              Option.isSome(workerLifecycleOption)
+            ) {
+              const occurredAt = input.occurredAt ?? DateTime.formatIso(yield* DateTime.now);
+              yield* workerLifecycleOption.value
+                .onRoutineRunFailed({
+                  botId: session.value.botId,
+                  threadId: input.threadId,
+                  state: input.state,
+                  occurredAt,
+                })
+                .pipe(Effect.ignore);
+            }
+            return;
+          }
           const trackedWorkers = yield* loops.listTrackedWorkers({ activeOnly: false });
           if (!trackedWorkers.some((worker) => worker.workerThreadId === input.threadId)) return;
           const occurredAt = input.occurredAt ?? DateTime.formatIso(yield* DateTime.now);
@@ -648,6 +740,9 @@ export const makeAuthorizeServiceCall = (
     readonly registry?: BotRegistryServiceModule.BotRegistryService["Service"] | undefined;
     readonly sessions?: BotSessionServiceModule.BotSessionService["Service"] | undefined;
     readonly events?: BotPlatformEventBus["Service"] | undefined;
+    readonly onDecisionPending?:
+      | ((event: BotDecisionPendingEvent) => Effect.Effect<void>)
+      | undefined;
   },
 ) =>
   Effect.fn("BotPlatform.authorizeServiceCall")(function* ({
@@ -712,6 +807,17 @@ export const makeAuthorizeServiceCall = (
       if (options.events !== undefined) {
         yield* options.events.publish({ type: "botsChanged" });
       }
+    }
+    if (created.state === "pending" && options?.onDecisionPending !== undefined) {
+      yield* options
+        .onDecisionPending({
+          botId,
+          decisionId: created.id,
+          threadId: created.threadId,
+          title: created.title,
+          createdAt: created.createdAt,
+        })
+        .pipe(Effect.ignore);
     }
     return {
       allowed: false as const,
@@ -781,6 +887,10 @@ export const makeBotSystemMcpRuntime = (input: {
   readonly events?: BotPlatformEventBus["Service"];
   readonly workContext?: BotSystemMcpRuntime["workContext"];
   readonly usageLog?: BotUsageLogServiceModule.BotUsageLogService["Service"];
+  readonly onDecisionPending?:
+    | ((event: BotDecisionPendingEvent) => Effect.Effect<void>)
+    | undefined;
+  readonly generateWebhookKey?: (() => Effect.Effect<string>) | undefined;
   readonly fileSystem?: FileSystem.FileSystem;
   readonly path?: Path.Path;
 }): BotSystemMcpRuntime => {
@@ -979,6 +1089,9 @@ export const makeBotSystemMcpRuntime = (input: {
             registry: input.registry,
             sessions: input.sessions,
             events: input.events,
+            ...(input.onDecisionPending === undefined
+              ? {}
+              : { onDecisionPending: input.onDecisionPending }),
           }),
           decisionPropose: Effect.fn("decisionPropose")(function* ({
             botId,
@@ -1006,6 +1119,17 @@ export const makeBotSystemMcpRuntime = (input: {
             if (decision.state === "pending") {
               yield* input.registry.setUnread({ botId, unread: true });
               yield* input.events?.publish({ type: "botsChanged" }) ?? Effect.void;
+              if (input.onDecisionPending !== undefined) {
+                yield* input
+                  .onDecisionPending({
+                    botId,
+                    decisionId: decision.id,
+                    threadId: decision.threadId,
+                    title: decision.title,
+                    createdAt: decision.createdAt,
+                  })
+                  .pipe(Effect.ignore);
+              }
             }
             yield* (
               input.usageLog?.recordBestEffort({
@@ -1034,39 +1158,50 @@ export const makeBotSystemMcpRuntime = (input: {
       ? {}
       : {
           triggerList: ({ botId }) => input.loops!.listTriggers({ botId }),
-          triggerCreate: ({
+          triggerCreate: Effect.fn("triggerCreate")(function* ({
             botId,
             name,
             kind,
             enabled,
             prompt,
+            preflightCommand,
             everyMinutes,
             timeOfDay,
             weekdays,
             cooldownSeconds,
-          }) =>
-            input
-              .loops!.createTrigger({
-                botId,
-                name: name as never,
-                kind: kind as never,
-                ...(enabled === undefined ? {} : { enabled }),
-                prompt: prompt as never,
-                ...(everyMinutes === undefined ? {} : { everyMinutes: everyMinutes as never }),
-                ...(timeOfDay === undefined ? {} : { timeOfDay: timeOfDay as never }),
-                ...(weekdays === undefined ? {} : { weekdays }),
-                ...(cooldownSeconds === undefined
-                  ? {}
-                  : { cooldownSeconds: cooldownSeconds as never }),
-              })
-              .pipe(
-                Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void),
-              ),
+          }) {
+            const webhookKey =
+              kind === "webhook" && input.generateWebhookKey !== undefined
+                ? yield* input.generateWebhookKey()
+                : undefined;
+            const created = yield* input.loops!.createTrigger({
+              botId,
+              name: name as never,
+              kind: kind as never,
+              ...(enabled === undefined ? {} : { enabled }),
+              prompt: prompt as never,
+              ...(preflightCommand === undefined
+                ? {}
+                : { preflightCommand: preflightCommand as never }),
+              ...(everyMinutes === undefined ? {} : { everyMinutes: everyMinutes as never }),
+              ...(timeOfDay === undefined ? {} : { timeOfDay: timeOfDay as never }),
+              ...(weekdays === undefined ? {} : { weekdays }),
+              ...(webhookKey === undefined ? {} : { webhookKey: webhookKey as never }),
+              ...(cooldownSeconds === undefined
+                ? {}
+                : { cooldownSeconds: cooldownSeconds as never }),
+            });
+            if (input.events !== undefined) {
+              yield* input.events.publish({ type: "loopsChanged" });
+            }
+            return created;
+          }),
           triggerUpdate: ({
             triggerId,
             name,
             enabled,
             prompt,
+            preflightCommand,
             everyMinutes,
             timeOfDay,
             weekdays,
@@ -1078,6 +1213,9 @@ export const makeBotSystemMcpRuntime = (input: {
                 ...(name === undefined ? {} : { name: name as never }),
                 ...(enabled === undefined ? {} : { enabled }),
                 ...(prompt === undefined ? {} : { prompt: prompt as never }),
+                ...(preflightCommand === undefined
+                  ? {}
+                  : { preflightCommand: preflightCommand as never }),
                 ...(everyMinutes === undefined ? {} : { everyMinutes: everyMinutes as never }),
                 ...(timeOfDay === undefined ? {} : { timeOfDay: timeOfDay as never }),
                 ...(weekdays === undefined ? {} : { weekdays }),

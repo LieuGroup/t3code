@@ -8,10 +8,13 @@ import {
   AuthSettingsWriteScope,
   BOT_PLATFORM_WS_METHODS,
   CLIENT_GUARDED_RPC_SCOPES,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  TurnId,
   type BotId,
+  type MilestoneEvent,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -19,7 +22,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BotMcpConnectionsService from "@t3tools/bot-core/mcp/connections";
 import * as BotMcpCredentialStore from "@t3tools/bot-core/mcp/credential-store";
@@ -46,6 +51,11 @@ import {
 } from "@t3tools/bot-core/server/BotPlatformShared";
 import { requiredScopeForRpcMethod } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import {
   BotPlatformServer,
   layer as botPlatformServerLayer,
@@ -883,5 +893,296 @@ describe("BotPlatform server integration", () => {
         assert.strictEqual(historyHits.hits[0]?.source, "worker");
       }),
     ),
+  );
+
+  it.effect(
+    "executes 0-token preflight, reuses and 3-day-rotates routine side sessions, escalates NOTIFY, wakes decisions, and emits milestones",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const rootDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-bot-closed-loop-test-",
+        });
+        const sentMessages: Array<{ readonly threadId: ThreadId; readonly text: string }> = [];
+        const archivedThreads: Array<ThreadId> = [];
+        const publishedMilestones: Array<MilestoneEvent> = [];
+        const liveShells = new Map<
+          ThreadId,
+          {
+            readonly id: ThreadId;
+            readonly projectId: ProjectId;
+            readonly deletedAt: null;
+            readonly archivedAt: string | null;
+            readonly activeRunId: null;
+            readonly providerInstanceId: ProviderInstanceId;
+          }
+        >();
+        let launchedCounter = 0;
+
+        const orchestrationMocks = Layer.mergeAll(
+          Layer.succeed(ProjectService.ProjectService, {
+            bootstrap: (input: { readonly projectId: ProjectId }) =>
+              Effect.succeed({ project: { id: input.projectId } }),
+          } as unknown as ProjectService.ProjectService["Service"]),
+          Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+            launch: (input: { readonly projectId: ProjectId }) =>
+              Effect.sync(() => {
+                launchedCounter += 1;
+                const threadId = ThreadId.make(`thread:routine-launched-${launchedCounter}`);
+                liveShells.set(threadId, {
+                  id: threadId,
+                  projectId: input.projectId,
+                  deletedAt: null,
+                  archivedAt: null,
+                  activeRunId: null,
+                  providerInstanceId: ProviderInstanceId.make("pi"),
+                });
+                return { threadId };
+              }),
+          } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]),
+          Layer.succeed(ThreadManagementService.ThreadManagementService, {
+            sendToThread: (input: { readonly threadId: ThreadId; readonly text: string }) =>
+              Effect.sync(() => {
+                sentMessages.push({ threadId: input.threadId, text: input.text });
+                return {};
+              }),
+            dispatch: (command: { readonly type: string; readonly threadId?: ThreadId }) =>
+              Effect.sync(() => {
+                if (command.type === "thread.archive" && command.threadId !== undefined) {
+                  archivedThreads.push(command.threadId);
+                  const existing = liveShells.get(command.threadId);
+                  if (existing !== undefined) {
+                    liveShells.set(command.threadId, {
+                      ...existing,
+                      archivedAt: "2026-12-08T00:00:00.000Z",
+                    });
+                  }
+                }
+                return { sequence: 1 };
+              }),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+          Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+            getThreadShell: (threadId: ThreadId) =>
+              Effect.succeed(liveShells.get(threadId) ?? null),
+            getShellSnapshot: () => Effect.succeed({ threads: [] }),
+            getThreadRecords: () => Effect.succeed({ messages: [], runtimeRequests: [] }),
+          } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+          Layer.succeed(MilestoneHub.MilestoneHub, {
+            publish: (event: MilestoneEvent) =>
+              Effect.sync(() => {
+                publishedMilestones.push(event);
+              }),
+          } as unknown as MilestoneHub.MilestoneHub["Service"]),
+        );
+
+        const fullLayer = serverServicesLayer(rootDir).pipe(Layer.provideMerge(orchestrationMocks));
+
+        yield* Effect.gen(function* () {
+          const server = yield* BotPlatformServer;
+          const hooks = yield* BotPlatformHooks;
+          const registry = yield* BotRegistryService.BotRegistryService;
+          const sessions = yield* BotSessionService.BotSessionService;
+          const loops = yield* BotLoopService.BotLoopService;
+          const sql = yield* SqlClient.SqlClient;
+
+          const bot = (yield* registry.createBot({
+            name: "Ops Runner",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("pi"),
+              model: "hpc-deepseek/deepseek-v4.1-flash",
+            },
+          })).bot;
+
+          // Seed a live main thread for escalation & decision wakeups.
+          const mainThreadId = ThreadId.make("thread:main-ops-1");
+          liveShells.set(mainThreadId, {
+            id: mainThreadId,
+            projectId: ProjectId.make(`project:bot:${bot.id}`),
+            deletedAt: null,
+            archivedAt: null,
+            activeRunId: null,
+            providerInstanceId: ProviderInstanceId.make("pi"),
+          });
+          yield* sessions.startNewSession({
+            botId: bot.id,
+            threadId: mainThreadId,
+            title: "Main",
+          });
+
+          // 1. 0-token preflight no-op: exits 1 -> skipped_noop without launching a thread or burning budget.
+          const noopTrigger = yield* loops.createTrigger({
+            botId: bot.id,
+            name: "quiet-check",
+            kind: "interval",
+            prompt: "Check alerts.",
+            preflightCommand: "echo 'all green' && exit 1",
+            everyMinutes: 10,
+          });
+          const noopRun = yield* server.triggersRunNow({
+            botId: bot.id,
+            triggerId: noopTrigger.id,
+          });
+          assert.strictEqual(noopRun.run.status, "skipped_noop");
+          assert.isNull(noopRun.run.workerThreadId);
+          assert.strictEqual(launchedCounter, 0);
+          assert.strictEqual(sentMessages.length, 0);
+
+          // 2. Passing preflight launches a reusable routine side session and attaches stdout.
+          const activeTrigger = yield* loops.createTrigger({
+            botId: bot.id,
+            name: "pr-watch",
+            kind: "interval",
+            prompt: "Inspect open PRs.",
+            preflightCommand: "echo '2 PRs waiting'",
+            everyMinutes: 15,
+          });
+          const run1 = yield* server.triggersRunNow({
+            botId: bot.id,
+            triggerId: activeTrigger.id,
+          });
+          assert.strictEqual(run1.run.status, "started");
+          assert.strictEqual(run1.run.workerThreadId, ThreadId.make("thread:routine-launched-1"));
+          assert.strictEqual(launchedCounter, 1);
+          assert.strictEqual(sentMessages.length, 1);
+          assert.include(sentMessages[0]?.text ?? "", "<preflight_output>\n2 PRs waiting");
+
+          // Quiet NO_ACTION completion settles the loop run without waking main or setting unread.
+          yield* hooks.recordCompletedTurn({
+            threadId: ThreadId.make("thread:routine-launched-1"),
+            turnId: TurnId.make("turn-routine-1"),
+            userText: sentMessages[0]?.text ?? "",
+            assistantText: "NO_ACTION: both PRs are still draft",
+          });
+          const afterQuiet = (yield* loops.listLoopRuns({ botId: bot.id, limit: 10 })).runs.find(
+            (run) => run.id === run1.run.id,
+          );
+          assert.strictEqual(afterQuiet?.status, "completed");
+          assert.strictEqual(afterQuiet?.notifiedUser, false);
+          assert.strictEqual(afterQuiet?.summary, "both PRs are still draft");
+          assert.strictEqual((yield* registry.getBot(bot.id)).unread, false);
+          assert.strictEqual(sentMessages.length, 1);
+          const routineHistory = yield* sessions.searchHistory({
+            botId: bot.id,
+            query: "both PRs are still draft",
+          });
+          assert.strictEqual(routineHistory.hits[0]?.source, "routine");
+
+          // 3. Running again within 3 days reuses the same routine side session; NOTIFY escalates.
+          const hookTrigger = yield* loops.createTrigger({
+            botId: bot.id,
+            name: "ci-hook",
+            kind: "webhook",
+            prompt: "Investigate webhook alert.",
+            webhookKey: "secret-hook-123",
+          });
+          const hookOutcome = yield* server.triggerWebhook({
+            webhookKey: "secret-hook-123",
+            payload: '{"build":"red"}',
+          });
+          assert.strictEqual(hookOutcome.status, "started");
+          assert.strictEqual(launchedCounter, 1);
+          assert.strictEqual(sentMessages.length, 2);
+          assert.strictEqual(sentMessages[1]?.threadId, ThreadId.make("thread:routine-launched-1"));
+          assert.include(sentMessages[1]?.text ?? "", '<webhook_payload>\n{"build":"red"}');
+
+          yield* hooks.recordCompletedTurn({
+            threadId: ThreadId.make("thread:routine-launched-1"),
+            turnId: TurnId.make("turn-routine-2"),
+            userText: sentMessages[1]?.text ?? "",
+            assistantText: "NOTIFY: main build failed on lint",
+          });
+          const afterNotify = (yield* loops.listLoopRuns({ botId: bot.id, limit: 10 })).runs.find(
+            (run) => run.id === hookOutcome.runId,
+          );
+          assert.strictEqual(afterNotify?.status, "completed");
+          assert.strictEqual(afterNotify?.notifiedUser, true);
+          assert.strictEqual((yield* registry.getBot(bot.id)).unread, true);
+          assert.strictEqual(sentMessages.length, 3);
+          assert.strictEqual(sentMessages[2]?.threadId, mainThreadId);
+          assert.include(sentMessages[2]?.text ?? "", "[Routine update: ci-hook]");
+          assert.include(sentMessages[2]?.text ?? "", "main build failed on lint");
+          assert.isTrue(
+            publishedMilestones.some(
+              (event) =>
+                event.type === "thread.run_settled" &&
+                event.threadId === ThreadId.make("thread:routine-launched-1"),
+            ),
+          );
+
+          // 4. Routine side session older than 3 days auto-archives and rotates to a fresh thread.
+          const activeRoutine = yield* sessions.findActiveRoutineSession(bot.id);
+          assert.isTrue(Option.isSome(activeRoutine));
+          if (Option.isSome(activeRoutine)) {
+            const fourDaysBeforeStarted = DateTime.formatIso(
+              DateTime.add(DateTime.makeUnsafe(activeRoutine.value.startedAt), { days: -4 }),
+            );
+            yield* sql`
+              UPDATE bot_sessions
+              SET started_at = ${fourDaysBeforeStarted}
+              WHERE id = ${activeRoutine.value.id}
+            `;
+          }
+          const runAfterExpiry = yield* server.triggersRunNow({
+            botId: bot.id,
+            triggerId: activeTrigger.id,
+          });
+          assert.strictEqual(runAfterExpiry.run.status, "started");
+          assert.strictEqual(
+            runAfterExpiry.run.workerThreadId,
+            ThreadId.make("thread:routine-launched-2"),
+          );
+          assert.deepEqual(archivedThreads, [ThreadId.make("thread:routine-launched-1")]);
+          // Settle run 2 via failure hook to verify failed routine cleanup too.
+          yield* hooks.recordWorkerThreadMilestone({
+            threadId: ThreadId.make("thread:routine-launched-2"),
+            state: "failed",
+          });
+          const failedRoutine = (yield* loops.listLoopRuns({ botId: bot.id, limit: 10 })).runs.find(
+            (run) => run.id === runAfterExpiry.run.id,
+          );
+          assert.strictEqual(failedRoutine?.status, "failed");
+
+          // 5. Pending Decision Card emits MilestoneHub thread.needs_input; resolving emits
+          // thread.input_resolved and wakes the bot thread with the user's feedback note.
+          const proposed = (yield* server.botMcpRuntime.decisionPropose!({
+            botId: bot.id,
+            actionClass: "deploy.staging",
+            actionKind: "deploy",
+            title: "Deploy release 1.4 to staging",
+            summary: "All tests green; ready to ship staging.",
+            proposedActionJson: JSON.stringify({ env: "staging" }),
+            risk: "high",
+          })) as { readonly id: string };
+          assert.isTrue(
+            publishedMilestones.some(
+              (event) =>
+                event.type === "thread.needs_input" &&
+                event.requestId === `bot-decision:${proposed.id}`,
+            ),
+          );
+
+          const beforeResolveMessages = sentMessages.length;
+          yield* server.decisionsResolve({
+            decisionId: proposed.id as never,
+            resolution: "tweak",
+            note: "Deploy canary first and watch error rate for 10m.",
+          });
+          assert.strictEqual(sentMessages.length, beforeResolveMessages + 1);
+          const wakeup = sentMessages.at(-1);
+          assert.strictEqual(wakeup?.threadId, mainThreadId);
+          assert.include(wakeup?.text ?? "", "[Decision resolved: Deploy release 1.4 to staging]");
+          assert.include(wakeup?.text ?? "", "Resolution: tweak");
+          assert.include(wakeup?.text ?? "", "Deploy canary first and watch error rate for 10m.");
+          assert.isTrue(
+            publishedMilestones.some(
+              (event) =>
+                event.type === "thread.input_resolved" &&
+                event.requestId === `bot-decision:${proposed.id}` &&
+                event.resolution === "resolved",
+            ),
+          );
+          assert.strictEqual(hookTrigger.kind, "webhook");
+        }).pipe(Effect.provide(fullLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

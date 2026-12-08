@@ -888,6 +888,7 @@ export const BotTrigger = Schema.Struct({
   kind: BotTriggerKind,
   enabled: Schema.Boolean,
   prompt: TrimmedNonEmptyString,
+  preflightCommand: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   everyMinutes: Schema.NullOr(PositiveInt),
   timeOfDay: Schema.NullOr(TrimmedNonEmptyString),
   weekdays: Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }))),
@@ -906,6 +907,7 @@ export const BotTriggerCreateInput = Schema.Struct({
   kind: BotTriggerKind,
   enabled: Schema.optional(Schema.Boolean),
   prompt: TrimmedNonEmptyString,
+  preflightCommand: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   everyMinutes: Schema.optional(Schema.NullOr(PositiveInt)),
   timeOfDay: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   weekdays: Schema.optional(
@@ -921,6 +923,7 @@ export const BotTriggerUpdateInput = Schema.Struct({
   name: Schema.optional(TrimmedNonEmptyString),
   enabled: Schema.optional(Schema.Boolean),
   prompt: Schema.optional(TrimmedNonEmptyString),
+  preflightCommand: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   everyMinutes: Schema.optional(Schema.NullOr(PositiveInt)),
   timeOfDay: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   weekdays: Schema.optional(
@@ -993,6 +996,7 @@ export const BotLoopRunStatus = Schema.Literals([
   "started",
   "completed",
   "failed",
+  "skipped_noop",
   "skipped_cooldown",
   "skipped_budget",
 ]);

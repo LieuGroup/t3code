@@ -245,6 +245,13 @@ export interface BotT3AppBridgeSessions {
     },
     unknown
   >;
+  readonly findActiveRoutineSession?: (
+    botId: BotId,
+  ) => Effect.Effect<
+    | { readonly _tag: "Some"; readonly value: { readonly threadId: ThreadId } }
+    | { readonly _tag: "None" },
+    unknown
+  >;
 }
 
 /** The slice of `McpSessionRegistry` the bridge uses for ephemeral scoped tokens. */
@@ -574,6 +581,21 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
       params: { name, arguments: args ?? {} },
     });
 
+  const resolveLiveCallerShell = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (threads?.getThreadShell === undefined) return null;
+    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+    if (
+      shell === null ||
+      shell.deletedAt !== null ||
+      shell.archivedAt !== null ||
+      shell.activeRunId === null ||
+      shell.providerInstanceId === null
+    ) {
+      return null;
+    }
+    return { threadId: shell.id, providerInstanceId: shell.providerInstanceId };
+  });
+
   const resolveScopedCaller = Effect.fnUntraced(function* (botId: BotId) {
     const fallback = {
       threadId: ThreadId.make(`thread:bot-bridge:${botId}`),
@@ -588,20 +610,20 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
         ? undefined
         : (conversation.sessions.find((session) => session.id === conversation.activeSessionId) ??
           conversation.sessions.at(-1));
-    if (activeSession === undefined) return fallback;
-    const shell = yield* threads
-      .getThreadShell(activeSession.threadId)
-      .pipe(Effect.orElseSucceed(() => null));
-    if (
-      shell === null ||
-      shell.deletedAt !== null ||
-      shell.archivedAt !== null ||
-      shell.activeRunId === null ||
-      shell.providerInstanceId === null
-    ) {
-      return fallback;
+    if (activeSession !== undefined) {
+      const mainLive = yield* resolveLiveCallerShell(activeSession.threadId);
+      if (mainLive !== null) return mainLive;
     }
-    return { threadId: shell.id, providerInstanceId: shell.providerInstanceId };
+    if (sessions.findActiveRoutineSession !== undefined) {
+      const routine = yield* sessions
+        .findActiveRoutineSession(botId)
+        .pipe(Effect.orElseSucceed(() => ({ _tag: "None" as const })));
+      if (routine._tag === "Some") {
+        const routineLive = yield* resolveLiveCallerShell(routine.value.threadId);
+        if (routineLive !== null) return routineLive;
+      }
+    }
+    return fallback;
   });
 
   /**
