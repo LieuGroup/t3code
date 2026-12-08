@@ -7,6 +7,7 @@ import { useEnvironmentQuery } from "~/state/query";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { Badge } from "../ui/badge";
 import { Input } from "../ui/input";
+import { BotInspectorSection } from "./BotInspectorSection";
 import { useOpenBotConversation } from "./useBotPlatform";
 
 const RECENT_SESSION_LIMIT = 20;
@@ -115,59 +116,65 @@ export function BotInspectorSessions({
   );
 
   const orderedSessions = sortSessionsForInspector(sessions.data?.sessions ?? []);
+  const count = sessions.data?.sessions.length ?? 0;
 
   return (
-    <div className="flex flex-col gap-2">
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          setQuery(draft.trim());
-        }}
-      >
-        <Input
-          size="sm"
-          type="search"
-          aria-label={"Search past sessions"}
-          placeholder={"Search past sessions"}
-          value={draft}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            if (event.target.value.trim().length === 0) setQuery("");
+    <BotInspectorSection
+      title={"Sessions & history"}
+      summary={count === 0 ? "No sessions" : count === 1 ? "1 session" : `${count} sessions`}
+    >
+      <div className="flex flex-col gap-2">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            setQuery(draft.trim());
           }}
-        />
-      </form>
-      {query.length > 0 ? (
-        hits.data === null || hits.data.hits.length === 0 ? (
-          <p className="px-2 text-xs text-muted-foreground">
-            {hits.isPending ? "Searching…" : "Nothing found in past sessions."}
-          </p>
+        >
+          <Input
+            size="sm"
+            type="search"
+            aria-label={"Search past sessions"}
+            placeholder={"Search past sessions"}
+            value={draft}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              if (event.target.value.trim().length === 0) setQuery("");
+            }}
+          />
+        </form>
+        {query.length > 0 ? (
+          hits.data === null || hits.data.hits.length === 0 ? (
+            <p className="px-2 text-xs text-muted-foreground">
+              {hits.isPending ? "Searching…" : "Nothing found in past sessions."}
+            </p>
+          ) : (
+            <ul className="flex flex-col">
+              {hits.data.hits.map((hit) => (
+                <SessionButton
+                  key={`${hit.session.id}:${hit.occurredAt ?? ""}:${hit.excerpt}`}
+                  session={hit.session}
+                  current={hit.session.threadId === threadId}
+                  nowMs={nowMs}
+                  excerpt={hit.excerpt}
+                  onOpen={() => void openThread(environmentId, hit.session.threadId)}
+                />
+              ))}
+            </ul>
+          )
         ) : (
           <ul className="flex flex-col">
-            {hits.data.hits.map((hit) => (
+            {orderedSessions.map((session) => (
               <SessionButton
-                key={`${hit.session.id}:${hit.occurredAt ?? ""}:${hit.excerpt}`}
-                session={hit.session}
-                current={hit.session.threadId === threadId}
+                key={session.id}
+                session={session}
+                current={session.threadId === threadId}
                 nowMs={nowMs}
-                excerpt={hit.excerpt}
-                onOpen={() => void openThread(environmentId, hit.session.threadId)}
+                onOpen={() => void openThread(environmentId, session.threadId)}
               />
             ))}
           </ul>
-        )
-      ) : (
-        <ul className="flex flex-col">
-          {orderedSessions.map((session) => (
-            <SessionButton
-              key={session.id}
-              session={session}
-              current={session.threadId === threadId}
-              nowMs={nowMs}
-              onOpen={() => void openThread(environmentId, session.threadId)}
-            />
-          ))}
-        </ul>
-      )}
-    </div>
+        )}
+      </div>
+    </BotInspectorSection>
   );
 }
