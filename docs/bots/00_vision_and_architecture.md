@@ -1,14 +1,24 @@
 # Vision and architecture
 
-`t3bots` is LieuGroup's personal superapp layer on top of T3 Code: a local-first operating system
-for working with AI agents across both engineering and non-engineering work.
+**LilBot** (`t3bots`) is LieuGroup's personal superapp layer on top of T3 Code: a local-first
+operating system for working with AI agents across both engineering and non-engineering work.
 
 Cloud-VM bot products (such as Grok Bot) own sandboxed, always-on SaaS automation, but they lock
 work into one vendor's model pool and stay blind to local hardware, desktop apps, and private data.
-`t3bots` intentionally avoids duplicating that lane. Its advantage is sitting directly on the
-user's execution plane—local machines, linked SSH/Tailscale peers, Git worktrees, real browsers,
-iOS/Android devices, desktop MCP servers, and bring-your-own subscriptions across multiple ACP
-engines—while owning the Web, Desktop, and Mobile UI.
+LilBot runs in parallel with them rather than duplicating or replacing that lane. Its advantage is
+sitting directly on the user's execution plane—local machines, linked SSH/Tailscale peers, Git
+worktrees, real browsers (via T3 Code's built-in desktop Browser Panel + BrowserImport, not a
+separate Xfce/VNC daemon), iOS/Android devices, desktop MCP servers, and bring-your-own
+subscriptions across multiple ACP engines—while owning the Web, Desktop, and Mobile UI.
+
+### Product shape (non-negotiable simplicity rules)
+
+- **1 Bot = 1 Mission + anonymous Staff.** Keep bots flat and focused; do not add a Chief of Staff
+  orchestration tier or a global "Needs You" inbox.
+- **Single `New session` control.** Do not add a separate "Handoff" header button—upstream already
+  uses "handoff" (`threadHandoff`) to mean _Continue on another machine_.
+- **T3 App Push only.** Away-from-desk notifications go through T3 App Push; do not build Telegram
+  or Slack bridges.
 
 ## Three-layer ownership
 
@@ -39,9 +49,16 @@ The platform already establishes the core invariants that later superapp layers 
   in-place with fresh-context dividers in
   [BotPlatformServer.ts](../../apps/server/src/botPlatform/BotPlatformServer.ts)), optional `side`
   sessions for isolated assignments, and hidden `review` sessions.
-- **Platform-owned, cache-safe memory.** Curated facts live in SQLite + FTS5
-  ([BotMemoryService.ts](../../packages/bot-core/src/memory/BotMemoryService.ts)) with prefix-safe
-  turn-1 packets, turn deltas, and an asynchronous post-chat reviewer.
+- **Platform-owned, autonomous, cache-safe memory.** Curated facts live in SQLite + FTS5
+  ([BotMemoryService.ts](../../packages/bot-core/src/memory/BotMemoryService.ts)) with a read-only
+  `<workspace>/MEMORY.md` mirror. Bots autonomously curate unlocked facts (`bot_memory_save`,
+  `bot_memory_patch`, `bot_memory_forget`; only `userLocked` and `foreign-bot-private` remain
+  protected). Prompt injection uses a **Frozen Snapshot** (`<bot_memory>` with live 8 KB byte
+  budget sent once per session, zero mid-session prefix mutation, refreshed on `New session` or
+  `/compact`). Cross-session history recall uses 2-stage `bot_history_search` (`discover` +
+  `scroll`/`read`, demoting `routine` below `interactive`/`worker`), and post-turn / session-end
+  consolidation runs asynchronously via **Pi local first** (falling back to Claude Code /
+  Antigravity) with persisted status in `bot_memory_review_status`.
 - **Lazy `/bot/mcp` gateway and in-chat auth.** Connected external services are discovered and
   called on demand ([BotSystemMcp.ts](../../packages/bot-core/src/mcp/BotSystemMcp.ts)) without
   busting prompt caches or leaking secrets into contracts, prompts, or client payloads. OAuth flows
@@ -49,7 +66,10 @@ The platform already establishes the core invariants that later superapp layers 
 - **Ambient workspace awareness and T3 bridge.** Bots with app access receive compact
   `<t3_workspace>` delta snapshots and call scoped T3 Code tools via
   [BotT3AppBridge.ts](../../apps/server/src/botPlatform/BotT3AppBridge.ts) (`off` | `read` |
-  `work`, plus opt-in browser and device toggles).
+  `work`, plus opt-in browser and device toggles). Note: the synthetic
+  `thread:bot-bridge:${botId}` scope is intentional so concurrent `revokeThread` during session
+  rotation cannot kill an active bridge call; pass real thread IDs in tool payloads rather than
+  rebinding the `/mcp` token.
 - **Self-analytics usage log.** Bot lifecycle, cockpit, decision, loop, and MCP tool events land in
   the `bot_usage_events` SQLite table plus a `<stateDir>/bot-usage-events.jsonl` NDJSON mirror
   (`0600`, scrubbed metadata only — no prompts, secrets, or raw tool arguments) via

@@ -56,7 +56,13 @@ limits:
   only `.github/workflows/ci.yml`, and resolve non-hook conflicts in favor of upstream.
 - **Targeted checks only.** Never run bare `vp lint`, `vp run lint`, or repo-wide suites (`vp check`,
   `vp run -r test`)—full-repo lint has hit 4.4 GB RAM on the 16 GB host. Verify with
-  `vp run check:changed`, `vp lint --threads=2 <changed files>`, and targeted `vp test run` /
-  `vp run typecheck` on touched packages.
+  `vp lint --type-aware --type-check --threads=2 <changed files>` (fast full type + lint check across
+  changed files in seconds, avoiding `effect-tsgo tsrs --noEmit` stalls on large apps), targeted
+  `vp test run`, and `vp run typecheck` on `packages/contracts` / `packages/bot-core`.
 - **Never touch live state.** `~/.t3/userdata` is the developer's active installation; copy fixtures
-  into isolated test state instead of running dev servers or tests against it.
+  into isolated test state instead of running dev servers or tests against it. When starting
+  `vp run dev` from the main checkout, always set `T3CODE_HOME=<repo>/.t3` explicitly (otherwise it
+  defaults to `~/.t3`).
+- **Keep bot docs in sync.** When a durable architecture decision, `LILBOT-HOOK` invariant, or
+  milestone state changes, update `docs/bots/` and `docs/BOT_FORK_GUIDE.md` before finishing the
+  task.

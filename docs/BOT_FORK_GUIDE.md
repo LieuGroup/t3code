@@ -51,13 +51,15 @@ Do not leak execution-thread details into user-facing bot concepts except where 
 - Bots may additionally bind to T3 Projects through `bot_project_bindings`.
 - Never use the developer's live T3 user data as test data or mutation scratch space.
 
-### Rule 5: Memory Is Platform-Owned and Cache-Safe
+### Rule 5: Memory Is Platform-Owned, Autonomous, and Cache-Safe
 
-- Memory lives in `bot_memory_facts` with FTS5 search.
+- Memory lives in `bot_memory_facts` with FTS5 search, plus a best-effort read-only `<workspace>/MEMORY.md` mirror synced on mutations and consolidation runs.
 - Fact dimensions: `profile` | `journal`; `shared` | `bot` | `project` scope; `essential` | `searchable` prompt tier; `active` | `paused` | `forgotten` soft-delete state; `user_locked` protection.
+- Bots autonomously curate unlocked facts (`bot_memory_save`, `bot_memory_patch`, `bot_memory_forget`) without approval gates; only `user_locked` and `foreign-bot-private` remain protected.
 - Memory injection must include a linear-time safety guard.
-- Prompt injection is prefix-cache-safe: send the stable turn-1 memory packet, then deltas; after compaction or session reset, resend the full packet.
-- Memory review is a durable after-chat worker and must use the cheapest available Claude Code or Antigravity model that can perform the review.
+- Prompt injection uses a **Frozen Snapshot** pattern: inject `<bot_memory>` (with live 8 KB byte-budget reporting) once at session start, return `null` on subsequent turns in the same session so mid-session writes never bust the KV cache prefix, and only re-inject a fresh snapshot after session rotation (`New session`) or compaction (`/compact`).
+- Cross-session history recall uses 2-stage `bot_history_search` (`discover` FTS5 search + `scroll`/`read` window around `aroundEntryId`), demoting `routine` entries below `interactive` and `worker` entries.
+- Background consolidation (`BotMemoryReviewer`) is a durable post-turn / session-rotation worker that prefers **local Pi first**, then Claude Code, then Antigravity, persists run status in `bot_memory_review_status`, and wraps/unwraps the `TextGeneration` envelope without upstream hooks.
 
 ### Rule 6: MCP Access Goes Through the App-Owned Lazy Gateway
 
@@ -71,7 +73,7 @@ Do not leak execution-thread details into user-facing bot concepts except where 
 
 Agents may only touch upstream files at thin, explicit hook points that call into `packages/bot-core`:
 
-1. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts` — inject the compiled bot + project memory packet before a turn starts.
+1. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts` — route bot threads through `startWithHandoffs` (`carriesPendingContext || isBotThread`) so the Frozen Snapshot memory hook always runs on Turn 1 and resets on compaction/rotation, even when no upstream context handoff is pending.
 2. `apps/server/src/orchestration-v2/ProviderSessionManager.ts` — configure engine memory isolation, isolated profiles/config, and the `/bot/mcp` gateway for Claude Code and Antigravity.
 3. `apps/server/src/orchestration-v2/Orchestrator.ts` — register `bot-core` event handlers and outbox effects.
 4. `apps/server/src/mcp/McpHttpServer.ts` (or the upstream file that owns the MCP HTTP listener) — mount the app-owned `/bot/mcp` gateway without disturbing upstream MCP routes.
@@ -102,10 +104,11 @@ This makes `git merge upstream/main` conflict resolution mechanical and fast.
 
 Before opening a PR, the agent must run and pass:
 
-1. Typecheck on touched packages, `apps/server`, and any touched client app.
+1. Typecheck on touched packages and changed files (`vp run typecheck` on `packages/contracts` / `packages/bot-core`, plus `vp lint --type-aware --type-check --threads=2 <changed files>` on the 16 GB leader where full-app `effect-tsgo tsrs --noEmit` can stall on `apps/server`, `apps/web`, or `apps/mobile`).
 2. Unit tests for `packages/bot-core` and any touched `apps/server/src/orchestration-v2/` tests.
-3. The fork's lean CI-equivalent changed-path checks (`vp run check:changed` locally).
+3. Format and lint on changed files (`vp fmt <changed files>` and `vp lint --threads=2 <changed files>`, or `vp run check:changed`).
 4. Diff hygiene check: `git diff --stat` must confirm no accidental formatting churn or edits outside `packages/bot-*`, `packages/contracts/src/botPlatform*`, fork-owned CI/tooling/docs, and the approved hook points.
+5. Docs sync: if a durable boundary, invariant, or wave status changed, update [docs/BOT_FORK_GUIDE.md](./BOT_FORK_GUIDE.md) and [docs/bots/](./bots/README.md) in the same slice.
 
 Never run a bare `vp lint` or `vp run lint`: a full-repo lint with JS plugins has hit 4.4 GB on the 16 GB leader. Lint only what changed, with `vp run check:changed` or `vp lint --threads=2 <changed files>`.
 
@@ -138,6 +141,6 @@ PR #1 is complete: the upstream workflow noise is gone, the lean inline-diff CI 
 
 Later bot-platform work should proceed in narrow waves:
 
-1. Wave 0–1 (shipped): fork rules/CI alignment, `packages/bot-core`, `botPlatform` contracts, SQLite persistence, continuous sessions with in-place rotation, cache-safe memory + reviewer, lazy `/bot/mcp` gateway + Sign-in Cards, Pi isolation, `<t3_workspace>` ambient awareness, and `BotT3AppBridge`.
-2. Next waves (see [docs/bots/00_vision_and_architecture.md](./bots/00_vision_and_architecture.md)): Living Cockpit (`bot_state` + sandboxed workspace view), closed-loop triggers and worker callbacks, Decision/Approval Cards with the Autonomy Ladder, and optional local custom ACP enablement.
+1. Wave 0–1 (shipped): fork rules/CI alignment, `packages/bot-core`, `botPlatform` contracts, SQLite persistence, continuous sessions with single `New session` in-place rotation, autonomous Frozen Snapshot memory + `<workspace>/MEMORY.md` mirror + 2-stage `bot_history_search` + Pi-first consolidation with live budget/status UI, lazy `/bot/mcp` gateway + Sign-in Cards, Pi isolation, `<t3_workspace>` ambient awareness, Living Cockpit (`bot_state` + sandboxed `<workspace>/app/`), `BotT3AppBridge`, and self-analytics usage log.
+2. Remaining self-hosting waves (see [docs/bots/00_vision_and_architecture.md](./bots/00_vision_and_architecture.md)): Bot → anonymous Staff delegation + worker wakeup (`BotT3AppBridge` real worker threading without breaking synthetic token scope), real `BotLoopService` execution with 0-token preflight, `decisionsResolve` feedback loop + T3 App Push notifications, and optional local custom ACP enablement.
 3. Every wave keeps the architecture boundaries in section 2 and verifies both upstream regression surfaces and new bot behavior before review.
