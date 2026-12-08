@@ -8,15 +8,21 @@ import {
   type BotTrackedWorker,
   type BotTrackedWorkerState,
   type BotTrigger,
+  type BotTriggerCreateInput,
   type BotTriggerId,
+  type BotTriggerKind,
   type ThreadId,
 } from "@t3tools/contracts";
 import {
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CopyIcon,
+  KeyRoundIcon,
   LockIcon,
   PlayIcon,
   PlusIcon,
+  Trash2Icon,
   XIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -32,14 +38,26 @@ import {
   NumberFieldInput,
 } from "../ui/number-field";
 import { Switch } from "../ui/switch";
+import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 
 const MAX_RUNS_PER_DAY_CAP = 500;
 const MAX_PROTECTED_DOMAIN_CHARS = 64;
 const MAX_VISIBLE_WORKERS = 4;
+const expandedStateByBotId = new Map<string, boolean>();
 const DEFAULT_PROTECTED_DOMAIN_SET = new Set(
   DEFAULT_BOT_PROTECTED_DOMAINS.map((domain) => domain.trim().toLowerCase()),
 );
+
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/^#+\s*/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 const LEVEL_OPTIONS: ReadonlyArray<{
   readonly value: BotAutonomyLevel;
@@ -108,6 +126,11 @@ export interface BotAutonomyControlsProps {
   readonly disabled?: boolean;
   readonly defaultExpanded?: boolean;
   readonly onUpdatePolicy: (input: BotAutonomyPolicySetInput) => void;
+  readonly onCreateTrigger?: (
+    input: BotTriggerCreateInput,
+  ) => Promise<{ readonly revealedWebhookKey?: string | null } | null>;
+  readonly onDeleteTrigger?: (trigger: BotTrigger) => void;
+  readonly onRotateWebhookKey?: (trigger: BotTrigger) => Promise<string | null>;
   readonly onRunTrigger?: (triggerId: BotTriggerId) => void;
   readonly onToggleTrigger?: (trigger: BotTrigger) => void;
   readonly onOpenWorkerThread?: (workerThreadId: ThreadId) => void;
@@ -122,17 +145,43 @@ export function BotAutonomyControls({
   disabled = false,
   defaultExpanded = true,
   onUpdatePolicy,
+  onCreateTrigger,
+  onDeleteTrigger,
+  onRotateWebhookKey,
   onRunTrigger,
   onToggleTrigger,
   onOpenWorkerThread,
 }: BotAutonomyControlsProps) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [expanded, setExpanded] = useState(
+    () => expandedStateByBotId.get(policy.botId) ?? defaultExpanded,
+  );
+  const toggleExpanded = () => {
+    setExpanded((current) => {
+      const next = !current;
+      expandedStateByBotId.set(policy.botId, next);
+      return next;
+    });
+  };
   const [runsDraft, setRunsDraft] = useState<{
     readonly syncedFrom: number;
     readonly value: number | null;
   } | null>(null);
   const [domainDraft, setDomainDraft] = useState("");
   const [addingDomain, setAddingDomain] = useState(false);
+  const [addingTrigger, setAddingTrigger] = useState(false);
+  const [triggerName, setTriggerName] = useState("");
+  const [triggerKind, setTriggerKind] =
+    useState<Exclude<BotTriggerKind, "worker_milestone">>("interval");
+  const [triggerEveryMinutes, setTriggerEveryMinutes] = useState("60");
+  const [triggerTimeOfDay, setTriggerTimeOfDay] = useState("09:00");
+  const [triggerPrompt, setTriggerPrompt] = useState("");
+  const [triggerPreflight, setTriggerPreflight] = useState("");
+  const [creatingTrigger, setCreatingTrigger] = useState(false);
+  const [revealedWebhook, setRevealedWebhook] = useState<{
+    readonly triggerName: string;
+    readonly url: string;
+  } | null>(null);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const activeLevelOption =
     LEVEL_OPTIONS.find((option) => option.value === policy.level) ?? LEVEL_OPTIONS[0]!;
@@ -221,11 +270,66 @@ export function BotAutonomyControls({
     }
   };
 
+  const buildWebhookUrl = (key: string): string => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    return `${origin}/bot/hooks/${key}`;
+  };
+
+  const resetTriggerForm = () => {
+    setTriggerName("");
+    setTriggerKind("interval");
+    setTriggerEveryMinutes("60");
+    setTriggerTimeOfDay("09:00");
+    setTriggerPrompt("");
+    setTriggerPreflight("");
+    setAddingTrigger(false);
+  };
+
+  const submitCreateTrigger = async () => {
+    if (onCreateTrigger === undefined || creatingTrigger) return;
+    const name = triggerName.trim();
+    const prompt = triggerPrompt.trim();
+    if (name.length === 0 || prompt.length === 0) return;
+    const everyMinutes = Number.parseInt(triggerEveryMinutes, 10);
+    const preflight = triggerPreflight.trim();
+    const input: BotTriggerCreateInput = {
+      botId: policy.botId,
+      name,
+      kind: triggerKind,
+      enabled: true,
+      prompt,
+      ...(preflight.length > 0 ? { preflightCommand: preflight } : {}),
+      ...(triggerKind === "interval"
+        ? { everyMinutes: Number.isFinite(everyMinutes) && everyMinutes >= 1 ? everyMinutes : 60 }
+        : {}),
+      ...(triggerKind === "fixed_time" ? { timeOfDay: triggerTimeOfDay.trim() || "09:00" } : {}),
+    };
+    setCreatingTrigger(true);
+    const created = await onCreateTrigger(input);
+    setCreatingTrigger(false);
+    if (created === null) return;
+    if (created.revealedWebhookKey) {
+      setRevealedWebhook({
+        triggerName: name,
+        url: buildWebhookUrl(created.revealedWebhookKey),
+      });
+      setCopiedWebhook(false);
+    }
+    resetTriggerForm();
+  };
+
+  const copyRevealedWebhook = () => {
+    if (revealedWebhook === null || typeof navigator === "undefined") return;
+    void navigator.clipboard?.writeText(revealedWebhook.url).then(() => {
+      setCopiedWebhook(true);
+    });
+  };
+
   return (
     <div className="flex flex-col gap-2.5" data-slot="bot-autonomy-controls">
       <button
         type="button"
-        onClick={() => setExpanded((current) => !current)}
+        onClick={toggleExpanded}
         className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <span className="min-w-0 flex-1 truncate">{summaryParts.join(" · ")}</span>
@@ -428,10 +532,146 @@ export function BotAutonomyControls({
           <div className="flex flex-col gap-1.5 border-t border-border pt-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-foreground">Triggers</span>
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {`${enabledTriggersCount}/${triggers.length} active`}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {`${enabledTriggersCount}/${triggers.length} active`}
+                </span>
+                {onCreateTrigger !== undefined && !disabled && !addingTrigger ? (
+                  <Button size="micro" variant="ghost-muted" onClick={() => setAddingTrigger(true)}>
+                    <PlusIcon />
+                    Add
+                  </Button>
+                ) : null}
+              </div>
             </div>
+            {revealedWebhook !== null ? (
+              <div
+                className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/40 p-2 text-2xs"
+                data-slot="bot-webhook-reveal"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">
+                    {`Webhook URL for ${revealedWebhook.triggerName} (shown once)`}
+                  </span>
+                  <Button
+                    size="icon-tiny"
+                    variant="ghost-muted"
+                    aria-label="Dismiss webhook URL"
+                    onClick={() => setRevealedWebhook(null)}
+                  >
+                    <XIcon />
+                  </Button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <code className="min-w-0 flex-1 truncate rounded bg-background px-1.5 py-1 font-mono text-2xs text-foreground">
+                    {revealedWebhook.url}
+                  </code>
+                  <Button size="micro" variant="outline" onClick={copyRevealedWebhook}>
+                    {copiedWebhook ? (
+                      <CheckIcon className="size-3" />
+                    ) : (
+                      <CopyIcon className="size-3" />
+                    )}
+                    {copiedWebhook ? "Copied" : "Copy"}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+            {addingTrigger && onCreateTrigger !== undefined && !disabled ? (
+              <form
+                className="flex flex-col gap-2 rounded-md border border-border bg-muted/20 p-2"
+                data-slot="bot-trigger-create-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitCreateTrigger();
+                }}
+              >
+                <Input
+                  size="compact"
+                  autoFocus
+                  aria-label="Trigger name"
+                  placeholder="Trigger name (e.g. Morning PR check)"
+                  value={triggerName}
+                  onChange={(event) => setTriggerName(event.target.value)}
+                />
+                <ToggleGroup
+                  aria-label="Trigger kind"
+                  value={[triggerKind]}
+                  onValueChange={(next) => {
+                    const selected = next[0];
+                    if (
+                      selected === "interval" ||
+                      selected === "fixed_time" ||
+                      selected === "webhook"
+                    ) {
+                      setTriggerKind(selected);
+                    }
+                  }}
+                >
+                  <Toggle value="interval">Interval</Toggle>
+                  <Toggle value="fixed_time">Daily</Toggle>
+                  <Toggle value="webhook">Webhook</Toggle>
+                </ToggleGroup>
+                {triggerKind === "interval" ? (
+                  <Input
+                    size="compact"
+                    type="number"
+                    min={1}
+                    aria-label="Every minutes"
+                    placeholder="Every N minutes (e.g. 60)"
+                    value={triggerEveryMinutes}
+                    onChange={(event) => setTriggerEveryMinutes(event.target.value)}
+                  />
+                ) : triggerKind === "fixed_time" ? (
+                  <Input
+                    size="compact"
+                    aria-label="Daily time UTC"
+                    placeholder="UTC time HH:MM (e.g. 09:00)"
+                    value={triggerTimeOfDay}
+                    onChange={(event) => setTriggerTimeOfDay(event.target.value)}
+                  />
+                ) : (
+                  <p className="text-2xs text-muted-foreground">
+                    A secret POST endpoint will be generated and shown once after creation.
+                  </p>
+                )}
+                <Textarea
+                  rows={2}
+                  aria-label="Trigger prompt"
+                  placeholder="What should the bot check or do when triggered?"
+                  value={triggerPrompt}
+                  onChange={(event) => setTriggerPrompt(event.target.value)}
+                />
+                <div className="flex flex-col gap-0.5">
+                  <Input
+                    size="compact"
+                    aria-label="Preflight command (optional)"
+                    placeholder="Optional 0-token preflight shell command"
+                    value={triggerPreflight}
+                    onChange={(event) => setTriggerPreflight(event.target.value)}
+                  />
+                  <span className="text-2xs text-muted-foreground">
+                    Exit 0 runs the routine; non-zero skips at 0 LLM tokens.
+                  </span>
+                </div>
+                <div className="flex justify-end gap-1">
+                  <Button size="xs" variant="ghost" type="button" onClick={resetTriggerForm}>
+                    Cancel
+                  </Button>
+                  <Button
+                    size="xs"
+                    type="submit"
+                    disabled={
+                      creatingTrigger ||
+                      triggerName.trim().length === 0 ||
+                      triggerPrompt.trim().length === 0
+                    }
+                  >
+                    {creatingTrigger ? "Creating…" : "Create"}
+                  </Button>
+                </div>
+              </form>
+            ) : null}
             {triggers.length === 0 ? (
               <p className="text-xs text-muted-foreground">
                 No scheduled or webhook triggers configured.
@@ -447,6 +687,8 @@ export function BotAutonomyControls({
                     : describeTrigger(trigger);
                   const isBusy = busyTriggerId === trigger.id;
                   const routineThreadId = latestRun?.workerThreadId ?? null;
+                  const cleanSummary =
+                    latestRun?.summary != null ? stripInlineMarkdown(latestRun.summary) : null;
                   return (
                     <li key={trigger.id} className="flex flex-col gap-1 text-xs">
                       <div className="flex items-center justify-between gap-2">
@@ -455,8 +697,34 @@ export function BotAutonomyControls({
                           <span className="truncate text-2xs text-muted-foreground">
                             {scheduleLabel}
                           </span>
+                          {trigger.preflightCommand ? (
+                            <code className="truncate font-mono text-2xs text-muted-foreground/80">
+                              {`$ ${trigger.preflightCommand}`}
+                            </code>
+                          ) : null}
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
+                          {trigger.kind === "webhook" && onRotateWebhookKey !== undefined ? (
+                            <Button
+                              size="icon-tiny"
+                              variant="ghost-muted"
+                              disabled={disabled}
+                              aria-label={`Rotate webhook URL for ${trigger.name}`}
+                              onClick={() => {
+                                void onRotateWebhookKey(trigger).then((key) => {
+                                  if (key) {
+                                    setRevealedWebhook({
+                                      triggerName: trigger.name,
+                                      url: buildWebhookUrl(key),
+                                    });
+                                    setCopiedWebhook(false);
+                                  }
+                                });
+                              }}
+                            >
+                              <KeyRoundIcon className="size-3" />
+                            </Button>
+                          ) : null}
                           {onRunTrigger !== undefined ? (
                             <Button
                               size="micro"
@@ -488,6 +756,16 @@ export function BotAutonomyControls({
                               {trigger.enabled ? "On" : "Paused"}
                             </Badge>
                           )}
+                          {onDeleteTrigger !== undefined && !disabled ? (
+                            <Button
+                              size="icon-tiny"
+                              variant="ghost-muted"
+                              aria-label={`Delete ${trigger.name}`}
+                              onClick={() => onDeleteTrigger(trigger)}
+                            >
+                              <Trash2Icon className="size-3" />
+                            </Button>
+                          ) : null}
                         </div>
                       </div>
                       {latestRun !== undefined && latestBadge !== null ? (
@@ -498,11 +776,11 @@ export function BotAutonomyControls({
                               onClick={() => onOpenWorkerThread(routineThreadId)}
                               className="min-w-0 flex-1 cursor-pointer truncate text-left hover:text-foreground hover:underline"
                             >
-                              {latestRun.summary ?? "Open routine worker session"}
+                              {cleanSummary ?? "Open routine worker session"}
                             </button>
                           ) : (
                             <span className="min-w-0 flex-1 truncate">
-                              {latestRun.summary ?? "Last run"}
+                              {cleanSummary ?? "Last run"}
                             </span>
                           )}
                           <Badge variant={latestBadge.variant} size="sm">

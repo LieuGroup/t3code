@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -15,13 +14,8 @@ import type {
 } from "@t3tools/contracts";
 import { useState } from "react";
 
-import { newMessageId } from "~/lib/utils";
 import { botPlatformEnvironment } from "~/state/botPlatform";
-import { useQuietThreadShell } from "~/state/entities";
-import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { useOrchestrationCommand } from "~/state/use-orchestration-command";
-import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "~/types";
 import { toastManager } from "../ui/toast";
 import { useTrackBotUsage } from "./useBotPlatform";
 
@@ -35,16 +29,10 @@ export interface ResolveBotDecisionTarget {
 
 export function useResolveBotDecision(target: ResolveBotDecisionTarget | null) {
   const [busyDecisionId, setBusyDecisionId] = useState<BotDecisionId | null>(null);
-  const threadShell = useQuietThreadShell(
-    target === null ? null : scopeThreadRef(target.environmentId, target.targetThreadId),
-  );
   const canResolve = useAtomValue(
     botPlatformEnvironment.decisionsResolve.permissionAtom(target?.environmentId ?? null),
   );
   const resolveDecision = useAtomCommand(botPlatformEnvironment.decisionsResolve, {
-    reportFailure: false,
-  });
-  const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
   const trackUsage = useTrackBotUsage();
@@ -78,41 +66,52 @@ export function useResolveBotDecision(target: ResolveBotDecisionTarget | null) {
       return false;
     }
 
+    const { executionOutcome, promotedActionClass } = result.value;
     if (input.resolution === "tweak") {
-      const note = input.note?.trim() ?? "";
-      if (note.length > 0) {
-        const title = decision?.title ?? "pending action";
-        const prompt = `Tweak requested for "${title}": ${note}`;
-        const turnResult = await startThreadTurn({
-          environmentId,
-          input: {
-            threadId: targetThreadId,
-            message: { messageId: newMessageId(), role: "user", text: prompt, attachments: [] },
-            runtimeMode: threadShell?.runtimeMode ?? DEFAULT_RUNTIME_MODE,
-            interactionMode: threadShell?.interactionMode ?? DEFAULT_INTERACTION_MODE,
-            dispatchMode: "queue",
-          },
-        });
-        if (turnResult._tag !== "Success" && !isAtomCommandInterrupted(turnResult)) {
-          const detail = errorDisplayMessage(squashAtomCommandFailure(turnResult));
-          toastManager.add({
-            type: "error",
-            title: `Couldn't send message to ${botName}`,
-            ...(detail !== null ? { description: detail } : {}),
-          });
-        }
-      }
+      toastManager.add({
+        type: "info",
+        title: `Tweak sent to ${botName}`,
+        ...(decision !== undefined ? { description: decision.title } : {}),
+      });
       return true;
     }
 
-    if (input.resolution === "approve" || input.resolution === "approve_auto") {
+    if (input.resolution === "reject") {
       toastManager.add({
-        type: "success",
-        title: input.resolution === "approve_auto" ? "Approved & auto-allowed" : "Approved",
+        type: "info",
+        title: "Rejected",
         ...(decision !== undefined ? { description: decision.title } : {}),
       });
+      return true;
     }
 
+    if (executionOutcome !== undefined && executionOutcome !== null) {
+      if (!executionOutcome.ok) {
+        toastManager.add({
+          type: "error",
+          title: "Approved, but execution failed",
+          description:
+            executionOutcome.error ?? decision?.title ?? "The tool call returned an error.",
+        });
+        return true;
+      }
+      toastManager.add({
+        type: "success",
+        title:
+          promotedActionClass !== null
+            ? "Approved, executed & auto-allowed"
+            : "Approved & executed",
+        ...(decision !== undefined ? { description: decision.title } : {}),
+      });
+      return true;
+    }
+
+    toastManager.add({
+      type: "success",
+      title:
+        promotedActionClass !== null ? "Approved & auto-allowed" : `Approved, notifying ${botName}`,
+      ...(decision !== undefined ? { description: decision.title } : {}),
+    });
     return true;
   };
 

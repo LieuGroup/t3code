@@ -42,8 +42,9 @@ export function BotDecisionQueue({
   const [filter, setFilter] = useState<BotDecisionQueueFilter>(defaultFilter);
 
   const pendingDecisions = selectPendingBotDecisions(decisions, nowMs);
+  const pendingIds = new Set(pendingDecisions.map((decision) => decision.id));
   const recentDecisions = decisions
-    .filter((decision) => decision.state !== "pending")
+    .filter((decision) => !pendingIds.has(decision.id))
     .toSorted((left, right) => timestampForSort(right) - timestampForSort(left));
 
   const filterVisible = showFilter ?? recentDecisions.length > 0;

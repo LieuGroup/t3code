@@ -1,5 +1,6 @@
 import {
   DEFAULT_BOT_PROTECTED_DOMAINS,
+  isBotActionClassProtected,
   type BotAutonomyPolicy,
   type BotAutonomyPolicyGetInput,
   type BotAutonomyPolicySetInput,
@@ -98,11 +99,7 @@ const GENERIC_ACTION_CLASSES: ReadonlySet<string> = new Set([
 
 const normalizeActionClass = (actionClass: string) => actionClass.trim().toLowerCase();
 
-const normalizeDomainToken = (domain: string) =>
-  domain
-    .trim()
-    .toLowerCase()
-    .replace(/[.*]+$/, "");
+const APPROVED_GRANT_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 
 const withProtectedDomainFloor = (domains: ReadonlyArray<string>): Array<string> => {
   const seen = new Set<string>();
@@ -119,16 +116,18 @@ const withProtectedDomainFloor = (domains: ReadonlyArray<string>): Array<string>
 export const matchesProtectedDomain = (
   actionClass: string,
   protectedDomains: ReadonlyArray<string>,
-): boolean => {
-  const normalized = normalizeActionClass(actionClass);
-  for (const domain of withProtectedDomainFloor(protectedDomains)) {
-    const token = normalizeDomainToken(domain);
-    if (token.length === 0) continue;
-    if (normalized === token || normalized.startsWith(`${token}.`) || normalized.includes(token)) {
-      return true;
-    }
-  }
-  return false;
+): boolean => isBotActionClassProtected(actionClass, protectedDomains);
+
+const deriveCanonicalMcpActionClass = (
+  actionKind: BotDecision["actionKind"],
+  proposed: unknown,
+): string | null => {
+  if (actionKind !== "mcp_tool" || typeof proposed !== "object" || proposed === null) return null;
+  const record = proposed as Record<string, unknown>;
+  const serviceKey = typeof record.serviceKey === "string" ? record.serviceKey.trim() : "";
+  const toolName = typeof record.toolName === "string" ? record.toolName.trim() : "";
+  if (serviceKey.length === 0 || toolName.length === 0) return null;
+  return `mcp:${serviceKey}:${toolName}`;
 };
 
 const isAutoAllowedClass = (
@@ -468,6 +467,13 @@ const make = Effect.gen(function* () {
           "proposedActionJson must not contain access tokens, refresh tokens, PKCE verifiers, passwords, or secrets.",
       });
     }
+    const policy = yield* getAutonomyPolicy({ botId: input.botId });
+    const derivedMcpClass = deriveCanonicalMcpActionClass(input.actionKind, proposed);
+    const effectiveActionClass = derivedMcpClass ?? input.actionClass;
+    const isProtected =
+      matchesProtectedDomain(effectiveActionClass, policy.protectedDomains) ||
+      matchesProtectedDomain(input.actionClass, policy.protectedDomains);
+    const effectiveRisk: BotDecisionRisk = isProtected ? "high" : input.risk;
     const now = yield* currentIso;
     const id = (yield* random.uuidV4()) as BotDecisionId;
     const evidence = input.evidence ?? [];
@@ -476,13 +482,13 @@ const make = Effect.gen(function* () {
       id,
       botId: input.botId,
       threadId: input.threadId ?? null,
-      actionClass: input.actionClass,
+      actionClass: effectiveActionClass as BotDecision["actionClass"],
       actionKind: input.actionKind,
       title: input.title,
       summary: input.summary,
       evidence,
       proposedActionJson: input.proposedActionJson,
-      risk: input.risk,
+      risk: effectiveRisk,
       state: "pending",
       resolutionNote: null,
       createdAt: now,
@@ -585,14 +591,26 @@ const make = Effect.gen(function* () {
         let promotedActionClass: string | null = null;
         if (input.resolution === "approve_auto") {
           const policy = yield* getAutonomyPolicy({ botId: decision.botId });
-          const normalized = normalizeActionClass(decision.actionClass);
+          const parsedProposed = yield* decodeJsonUnknown(decision.proposedActionJson).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          const derivedMcpClass = deriveCanonicalMcpActionClass(
+            decision.actionKind,
+            parsedProposed,
+          );
+          const effectiveClass = derivedMcpClass ?? decision.actionClass;
+          const normalized = normalizeActionClass(effectiveClass);
+          const isProtected =
+            matchesProtectedDomain(decision.actionClass, policy.protectedDomains) ||
+            (derivedMcpClass !== null &&
+              matchesProtectedDomain(derivedMcpClass, policy.protectedDomains));
           if (
             decision.actionKind !== "custom" &&
             !GENERIC_ACTION_CLASSES.has(normalized) &&
-            !matchesProtectedDomain(decision.actionClass, policy.protectedDomains) &&
+            !isProtected &&
             decision.risk !== "high"
           ) {
-            if (!isAutoAllowedClass(decision.actionClass, policy.autoAllowedClasses)) {
+            if (!isAutoAllowedClass(effectiveClass, policy.autoAllowedClasses)) {
               yield* writePolicy({
                 ...policy,
                 autoAllowedClasses: [
@@ -656,6 +674,9 @@ const make = Effect.gen(function* () {
     const normalized = normalizeActionClass(input.actionClass);
     if (normalized.length === 0) return Option.none();
     const now = input.nowIso ?? (yield* currentIso);
+    const minResolvedAtIso = DateTime.formatIso(
+      DateTime.makeUnsafe(DateTime.toEpochMillis(DateTime.makeUnsafe(now)) - APPROVED_GRANT_TTL_MS),
+    );
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const candidates = yield* sql<{ readonly id: string }>`
@@ -664,6 +685,7 @@ const make = Effect.gen(function* () {
             AND state IN ('approved', 'approved_auto')
             AND executed_at IS NULL
             AND lower(trim(action_class)) = ${normalized}
+            AND (resolved_at IS NULL OR resolved_at >= ${minResolvedAtIso})
           ORDER BY resolved_at DESC, id DESC
           LIMIT 1
         `;

@@ -784,6 +784,45 @@ export const DEFAULT_BOT_PROTECTED_DOMAINS: ReadonlyArray<string> = [
   "credentials",
 ];
 
+const ACTION_CLASS_SEPARATOR = /[^a-z0-9]+/u;
+const CAMEL_CASE_BOUNDARY = /(\p{Ll})(\p{Lu})/gu;
+
+const botActionClassSegments = (value: string): ReadonlyArray<string> =>
+  value
+    .replace(CAMEL_CASE_BOUNDARY, "$1 $2")
+    .toLowerCase()
+    .split(ACTION_CLASS_SEPARATOR)
+    .filter((segment) => segment.length > 0);
+
+const containsSegmentRun = (
+  segments: ReadonlyArray<string>,
+  run: ReadonlyArray<string>,
+): boolean => {
+  for (let start = 0; start + run.length <= segments.length; start += 1) {
+    if (run.every((segment, offset) => segments[start + offset] === segment)) return true;
+  }
+  return false;
+};
+
+/**
+ * Canonical protected-domain check shared across backend autonomy gates and UI Decision Cards.
+ * Always enforces DEFAULT_BOT_PROTECTED_DOMAINS as a floor and matches whole segments (including
+ * camelCase boundaries), so `billing.refund` and `billingAddress` match while `authorBio` does not.
+ */
+export function isBotActionClassProtected(
+  actionClass: string,
+  protectedDomains: ReadonlyArray<string> = DEFAULT_BOT_PROTECTED_DOMAINS,
+): boolean {
+  const segments = botActionClassSegments(actionClass);
+  if (segments.length === 0) return false;
+  const allDomains = [...DEFAULT_BOT_PROTECTED_DOMAINS, ...protectedDomains];
+  return allDomains.some((domain) => {
+    const cleaned = domain.trim().replace(/[.*]+$/, "");
+    const domainSegments = botActionClassSegments(cleaned);
+    return domainSegments.length > 0 && containsSegmentRun(segments, domainSegments);
+  });
+}
+
 export const BotAutonomyPolicy = Schema.Struct({
   botId: BotId,
   level: BotAutonomyLevel,
@@ -867,9 +906,17 @@ export const BotDecisionResolveInput = Schema.Struct({
 });
 export type BotDecisionResolveInput = typeof BotDecisionResolveInput.Type;
 
+export const BotDecisionExecutionOutcome = Schema.Struct({
+  ok: Schema.Boolean,
+  summary: Schema.optional(Schema.NullOr(Schema.String)),
+  error: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type BotDecisionExecutionOutcome = typeof BotDecisionExecutionOutcome.Type;
+
 export const BotDecisionMutationResult = Schema.Struct({
   decision: BotDecision,
   promotedActionClass: Schema.NullOr(TrimmedNonEmptyString),
+  executionOutcome: Schema.optional(Schema.NullOr(BotDecisionExecutionOutcome)),
 });
 export type BotDecisionMutationResult = typeof BotDecisionMutationResult.Type;
 
@@ -930,6 +977,8 @@ export const BotTriggerUpdateInput = Schema.Struct({
     Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }))),
   ),
   webhookKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  /** Server-side rotation for webhook triggers; mints a fresh key and returns it once in revealedWebhookKey. */
+  rotateWebhookKey: Schema.optional(Schema.Boolean),
   cooldownSeconds: Schema.optional(NonNegativeInt),
 });
 export type BotTriggerUpdateInput = typeof BotTriggerUpdateInput.Type;
@@ -951,6 +1000,8 @@ export type BotTriggerListResult = typeof BotTriggerListResult.Type;
 
 export const BotTriggerMutationResult = Schema.Struct({
   trigger: BotTrigger,
+  /** Returned once when creating a webhook trigger or rotating its webhook key; omitted on list/normal updates. */
+  revealedWebhookKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
 });
 export type BotTriggerMutationResult = typeof BotTriggerMutationResult.Type;
 

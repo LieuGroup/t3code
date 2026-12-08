@@ -317,4 +317,32 @@ describe("BotMemoryService", () => {
       assert.strictEqual(listed.budget!.maxBytes, 8192);
     }).pipe(Effect.provide(testLayer())),
   );
+
+  it.effect(
+    "clamps oversized facts to 500 chars on write so memory.list never fails schema encoding",
+    () =>
+      Effect.gen(function* () {
+        const memory = yield* BotMemoryService;
+        const longText = "A".repeat(750);
+        const saved = yield* memory.createFact(
+          {
+            botId: botA,
+            projectId: projectA,
+            kind: "journal",
+            scope: "project",
+            tier: "searchable",
+            text: longText as never,
+          },
+          botActor,
+        );
+        assert.strictEqual(saved.text.length, 500);
+        assert.isTrue(saved.text.endsWith("…"));
+
+        const listed = yield* memory.listFacts({
+          visibleToBotId: botA,
+          boundProjectIds: [projectA],
+        });
+        assert.strictEqual(listed.facts[0]?.text.length, 500);
+      }).pipe(Effect.provide(testLayer())),
+  );
 });

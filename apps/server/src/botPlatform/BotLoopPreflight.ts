@@ -26,6 +26,39 @@ const appendCapped = (current: string, chunk: string, limit: number): string => 
   return current + chunk.slice(0, limit - current.length);
 };
 
+const PREFLIGHT_SAFE_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "TZ",
+  "TMPDIR",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+] as const;
+
+export const buildScrubbedPreflightEnv = (
+  sourceEnv: NodeJS.ProcessEnv,
+  input: Pick<BotLoopPreflightInput, "botId" | "cwd" | "triggerId" | "webhookPayload">,
+): NodeJS.ProcessEnv => {
+  const scrubbed: NodeJS.ProcessEnv = {};
+  for (const key of PREFLIGHT_SAFE_ENV_KEYS) {
+    const value = sourceEnv[key];
+    if (value !== undefined) scrubbed[key] = value;
+  }
+  scrubbed.BOT_ID = input.botId;
+  scrubbed.BOT_WORKSPACE_PATH = input.cwd;
+  if (input.triggerId !== null) scrubbed.BOT_TRIGGER_ID = input.triggerId;
+  if (input.webhookPayload !== undefined) scrubbed.BOT_WEBHOOK_PAYLOAD = input.webhookPayload;
+  return scrubbed;
+};
+
 /**
  * Runs a trigger's optional 0-token preflight command inside the bot's workspace.
  * Exit code 0 proceeds to the routine LLM turn (forwarding stdout as context); any non-zero exit
@@ -45,15 +78,7 @@ export const runBotLoopPreflight = (
     const child = NodeChildProcess.spawn(input.command, {
       shell: true,
       cwd: input.cwd,
-      env: {
-        ...process.env,
-        BOT_ID: input.botId,
-        BOT_WORKSPACE_PATH: input.cwd,
-        ...(input.triggerId === null ? {} : { BOT_TRIGGER_ID: input.triggerId }),
-        ...(input.webhookPayload === undefined
-          ? {}
-          : { BOT_WEBHOOK_PAYLOAD: input.webhookPayload }),
-      },
+      env: buildScrubbedPreflightEnv(process.env, input),
       stdio: ["ignore", "pipe", "pipe"],
     });
 

@@ -1859,7 +1859,16 @@ export const layer = Layer.effect(
                 });
               }
             }
-            return result;
+            return {
+              ...result,
+              ...(executionOutcome === null
+                ? {}
+                : {
+                    executionOutcome: executionOutcome.ok
+                      ? { ok: true, summary: compactWorkerSummary(executionOutcome.text) }
+                      : { ok: false, error: compactWorkerSummary(executionOutcome.text) },
+                  }),
+            };
           }),
         ),
       autonomyGetPolicy: (input) =>
@@ -1909,23 +1918,39 @@ export const layer = Layer.effect(
               botId: input.botId,
               payload: { kind: trigger.kind },
             });
-            return { trigger: redactTriggerKey(trigger) };
+            return {
+              trigger: redactTriggerKey(trigger),
+              ...(trigger.kind === "webhook" && trigger.webhookKey !== null
+                ? { revealedWebhookKey: trigger.webhookKey }
+                : {}),
+            };
           }),
         ),
       triggersUpdate: (input) =>
         mapRpcError(
-          loops.updateTrigger(input).pipe(
-            Effect.map((trigger) => ({ trigger: redactTriggerKey(trigger) })),
-            Effect.tap(() => loopsChanged),
-            Effect.tap(({ trigger }) =>
-              trackUsage({
-                surface: "server",
-                category: "loop",
-                eventType: "loop.trigger_updated",
-                botId: trigger.botId,
-              }),
-            ),
-          ),
+          Effect.gen(function* () {
+            const rotatedKey =
+              input.rotateWebhookKey === true
+                ? ((yield* random.uuidV4()) as BotTrigger["webhookKey"])
+                : undefined;
+            const trigger = yield* loops.updateTrigger({
+              ...input,
+              ...(rotatedKey === undefined ? {} : { webhookKey: rotatedKey }),
+            });
+            yield* loopsChanged;
+            yield* trackUsage({
+              surface: "server",
+              category: "loop",
+              eventType: "loop.trigger_updated",
+              botId: trigger.botId,
+            });
+            return {
+              trigger: redactTriggerKey(trigger),
+              ...(rotatedKey !== undefined && trigger.kind === "webhook"
+                ? { revealedWebhookKey: rotatedKey }
+                : {}),
+            };
+          }),
         ),
       triggersDelete: (input) =>
         mapRpcError(

@@ -142,7 +142,6 @@ export function CreateBotDialog({
                 environmentId={environmentId}
                 value={modelSelection}
                 onChange={setModelSelection}
-                defaultLabel={"Default (Claude Haiku)"}
                 ariaLabel={"Engine"}
               />
             </div>

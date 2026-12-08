@@ -8,9 +8,11 @@ import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Label } from "../ui/label";
 import { Textarea } from "../ui/textarea";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarPicker } from "./BotAvatarPicker";
+import { BotModelSelect } from "./BotModelSelect";
 
 function BotQuickEdit({
   environmentId,
@@ -25,6 +27,8 @@ function BotQuickEdit({
   const [description, setDescription] = useState(bot.description);
   const [instructions, setInstructions] = useState(bot.instructions);
   const [avatar, setAvatar] = useState(bot.avatar);
+  const [modelSelection, setModelSelection] = useState(bot.modelSelection);
+  const [loopModelSelection, setLoopModelSelection] = useState(bot.loopModelSelection ?? null);
   const [busy, setBusy] = useState(false);
   const update = useAtomCommand(botPlatformEnvironment.botsUpdate);
   const trimmedName = name.trim();
@@ -34,7 +38,15 @@ function BotQuickEdit({
     setBusy(true);
     const result = await update({
       environmentId,
-      input: { botId: bot.id, name: trimmedName, description, instructions, avatar },
+      input: {
+        botId: bot.id,
+        name: trimmedName,
+        description,
+        instructions,
+        avatar,
+        modelSelection,
+        loopModelSelection,
+      },
     });
     setBusy(false);
     if (result._tag === "Success") onDone();
@@ -66,6 +78,25 @@ function BotQuickEdit({
         value={instructions}
         onChange={(event) => setInstructions(event.target.value)}
       />
+      <div className="flex flex-col gap-1">
+        <Label>Default engine</Label>
+        <BotModelSelect
+          environmentId={environmentId}
+          value={modelSelection}
+          onChange={setModelSelection}
+          ariaLabel={"Default engine"}
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <Label>Routine / loop engine</Label>
+        <BotModelSelect
+          environmentId={environmentId}
+          value={loopModelSelection}
+          onChange={setLoopModelSelection}
+          defaultLabel={"Same as default engine"}
+          ariaLabel={"Routine engine"}
+        />
+      </div>
       <div className="flex justify-end gap-1">
         <Button size="xs" variant="ghost" onClick={onDone}>
           Cancel
@@ -120,6 +151,13 @@ export function BotInspectorIdentity({
           <span className="truncate text-sm font-semibold text-foreground">{bot.name}</span>
           {bot.description.length > 0 ? (
             <span className="truncate text-xs text-muted-foreground">{bot.description}</span>
+          ) : null}
+          {bot.modelSelection !== null ? (
+            <span className="truncate font-mono text-2xs text-muted-foreground">
+              {bot.loopModelSelection
+                ? `${bot.modelSelection.model} · loops: ${bot.loopModelSelection.model}`
+                : bot.modelSelection.model}
+            </span>
           ) : null}
         </div>
       </div>

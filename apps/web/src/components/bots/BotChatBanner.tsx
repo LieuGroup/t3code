@@ -85,14 +85,17 @@ export function BotChatBanner({
   };
 
   return (
-    <div className="flex shrink-0 items-center gap-1.5" data-slot="bot-chat-banner">
+    <div
+      className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden"
+      data-slot="bot-chat-banner"
+    >
       <SharedTooltipTrigger
         render={
           <button
             type="button"
             aria-label={`Open ${bot.name} details`}
             onClick={() => useRightPanelStore.getState().open(threadRef, "bot")}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full py-0.5 ps-0.5 pe-2 text-xs font-medium text-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="inline-flex min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-full py-0.5 ps-0.5 pe-2 text-xs font-medium text-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           />
         }
         label={
@@ -104,11 +107,12 @@ export function BotChatBanner({
         }
       >
         <BotAvatar avatar={bot.avatar} size="sm" primary={bot.isPrimary} />
-        <span className="max-w-32 truncate">{bot.name}</span>
+        <span className="min-w-0 max-w-28 truncate">{bot.name}</span>
       </SharedTooltipTrigger>
       <Button
         size="xs"
         variant={cockpitOpen ? "secondary" : "ghost"}
+        className="shrink-0"
         aria-pressed={cockpitOpen}
         onClick={() => {
           useRightPanelStore.getState().toggle(threadRef, "bot-cockpit");
@@ -125,7 +129,7 @@ export function BotChatBanner({
         Cockpit
       </Button>
       {pendingCount > 0 ? (
-        <Button size="xs" variant="ghost" onClick={scrollToInlineApprovals}>
+        <Button size="xs" variant="ghost" className="shrink-0" onClick={scrollToInlineApprovals}>
           <ShieldCheckIcon />
           Approvals
           <Badge variant="warning" size="sm">
@@ -135,12 +139,13 @@ export function BotChatBanner({
       ) : null}
       {ended ? (
         <>
-          <Badge variant="secondary" size="sm">
+          <Badge variant="secondary" size="sm" className="shrink-0">
             Earlier session
           </Badge>
           <Button
             size="xs"
             variant="ghost"
+            className="shrink-0"
             disabled={busy}
             onClick={() => void run(() => openConversation(environmentId, bot.id))}
           >
@@ -151,6 +156,7 @@ export function BotChatBanner({
         <Button
           size="xs"
           variant="ghost"
+          className="shrink-0"
           disabled={busy}
           onClick={() =>
             void run(() =>

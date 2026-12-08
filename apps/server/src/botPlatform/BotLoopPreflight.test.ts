@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as NodeOS from "node:os";
 
 import {
+  buildScrubbedPreflightEnv,
   formatRoutinePrompt,
   parseRoutineOutcome,
   runBotLoopPreflight,
@@ -81,5 +82,30 @@ describe("BotLoopPreflight", () => {
     assert.include(prompt, '<webhook_payload>\n{"ref":"main"}\n</webhook_payload>');
     assert.include(prompt, "NO_ACTION:");
     assert.include(prompt, "NOTIFY:");
+  });
+
+  it("scrubs arbitrary process secrets from preflight child environments", () => {
+    const env = buildScrubbedPreflightEnv(
+      {
+        PATH: "/usr/bin",
+        HOME: "/home/test",
+        OPENAI_API_KEY: "sk-secret",
+        STRIPE_SECRET_KEY: "rk-secret",
+        T3_AUTH_TOKEN: "tok-secret",
+      },
+      {
+        botId: BotId.make("bot-env-1"),
+        cwd: "/tmp/ws",
+        triggerId: BotTriggerId.make("trig-env-1"),
+      },
+    );
+    assert.strictEqual(env.PATH, "/usr/bin");
+    assert.strictEqual(env.HOME, "/home/test");
+    assert.strictEqual(env.BOT_ID, "bot-env-1");
+    assert.strictEqual(env.BOT_WORKSPACE_PATH, "/tmp/ws");
+    assert.strictEqual(env.BOT_TRIGGER_ID, "trig-env-1");
+    assert.isUndefined(env.OPENAI_API_KEY);
+    assert.isUndefined(env.STRIPE_SECRET_KEY);
+    assert.isUndefined(env.T3_AUTH_TOKEN);
   });
 });

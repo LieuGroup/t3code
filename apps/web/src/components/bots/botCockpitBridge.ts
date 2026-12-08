@@ -57,6 +57,7 @@ export interface CockpitStateMessage {
   readonly type: "t3bot:state";
   readonly botId: BotId;
   readonly versionHash: string | null;
+  readonly theme: "light" | "dark";
   readonly state: Readonly<Record<string, unknown>>;
   readonly decisions: ReadonlyArray<CockpitBridgeDecision>;
 }
@@ -149,6 +150,7 @@ export function parseCockpitBridgeMessage(raw: unknown): CockpitHostBoundMessage
 export function buildCockpitStateMessage(
   snapshot: BotCockpitAppSnapshot,
   decisions: ReadonlyArray<BotDecision>,
+  theme: "light" | "dark" = "light",
 ): CockpitStateMessage {
   const state: Record<string, unknown> = {};
   for (const entry of snapshot.state) {
@@ -181,6 +183,7 @@ export function buildCockpitStateMessage(
     type: "t3bot:state",
     botId: snapshot.botId,
     versionHash: snapshot.versionHash,
+    theme,
     state,
     decisions: scopedDecisions,
   };

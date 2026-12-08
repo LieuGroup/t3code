@@ -944,6 +944,14 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
             "kind must be interval, fixed_time, webhook, or worker_milestone.",
           );
         }
+        const preflightCommand = optionalNullableString(args.preflightCommand);
+        if (typeof preflightCommand === "string" && preflightCommand.length > 0) {
+          return rpcError(
+            id,
+            -32602,
+            "preflightCommand can only be configured by the user in Bot Inspector. Create the trigger without preflightCommand or ask the user to add it.",
+          );
+        }
         if (input.runtime.triggerCreate === undefined) return unsupported();
         return yield* run(
           Effect.map(
@@ -952,7 +960,7 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
               name,
               kind,
               prompt,
-              preflightCommand: optionalNullableString(args.preflightCommand),
+              preflightCommand,
               enabled: optionalBoolean(args.enabled),
               everyMinutes: optionalPositiveInt(args.everyMinutes),
               timeOfDay: optionalString(args.timeOfDay),
@@ -966,6 +974,14 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
       if (action === "update") {
         const triggerId = requiredString(args.triggerId);
         if (triggerId === null) return rpcError(id, -32602, "triggerId is required.");
+        const preflightCommand = optionalNullableString(args.preflightCommand);
+        if (typeof preflightCommand === "string" && preflightCommand.length > 0) {
+          return rpcError(
+            id,
+            -32602,
+            "preflightCommand can only be configured by the user in Bot Inspector.",
+          );
+        }
         if (input.runtime.triggerUpdate === undefined) return unsupported();
         return yield* run(
           Effect.map(
@@ -975,7 +991,7 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
               name: optionalString(args.name),
               enabled: optionalBoolean(args.enabled),
               prompt: optionalString(args.prompt),
-              preflightCommand: optionalNullableString(args.preflightCommand),
+              preflightCommand,
               everyMinutes: optionalNullablePositiveInt(args.everyMinutes),
               timeOfDay: optionalNullableString(args.timeOfDay),
               weekdays: optionalWeekdays(args.weekdays),

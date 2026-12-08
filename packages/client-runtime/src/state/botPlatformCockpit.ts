@@ -1,5 +1,6 @@
 import {
   DEFAULT_BOT_PROTECTED_DOMAINS,
+  isBotActionClassProtected,
   type BotAutonomyLevel,
   type BotAutonomyPolicy,
   type BotDecision,
@@ -45,41 +46,15 @@ export function selectPendingBotDecisions<Decision extends BotDecision>(
     .sort(compareDecisions);
 }
 
-const ACTION_CLASS_SEPARATOR = /[^a-z0-9]+/u;
-const CAMEL_CASE_BOUNDARY = /(\p{Ll})(\p{Lu})/gu;
-
-const actionClassSegments = (value: string): ReadonlyArray<string> =>
-  value
-    .replace(CAMEL_CASE_BOUNDARY, "$1 $2")
-    .toLowerCase()
-    .split(ACTION_CLASS_SEPARATOR)
-    .filter((segment) => segment.length > 0);
-
-const containsSegmentRun = (
-  segments: ReadonlyArray<string>,
-  run: ReadonlyArray<string>,
-): boolean => {
-  for (let start = 0; start + run.length <= segments.length; start += 1) {
-    if (run.every((segment, offset) => segments[start + offset] === segment)) return true;
-  }
-  return false;
-};
-
 /**
  * Whether a decision's action class touches a protected domain such as `billing` or `auth`.
- * Domains match whole segments, so `billing.update`, `billingAddress` and `auth.credentials`
- * match while `authorBio` does not. Protected classes never offer "Approve & auto-allow".
+ * Delegates to the canonical contract predicate so UI and server gates never drift.
  */
 export function isActionClassProtected(
   actionClass: string,
   protectedDomains: ReadonlyArray<string> = DEFAULT_BOT_PROTECTED_DOMAINS,
 ): boolean {
-  const segments = actionClassSegments(actionClass);
-  if (segments.length === 0) return false;
-  return protectedDomains.some((domain) => {
-    const domainSegments = actionClassSegments(domain);
-    return domainSegments.length > 0 && containsSegmentRun(segments, domainSegments);
-  });
+  return isBotActionClassProtected(actionClass, protectedDomains);
 }
 
 export interface BotInboxDecision<Bot extends BotProfile, Decision extends BotDecision> {

@@ -14,6 +14,9 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+// BEGIN LILBOT-HOOK: bot-system-message
+import { parseBotSystemEventMessage } from "../bots/botSystemMessage";
+// END LILBOT-HOOK
 import { Link } from "@tanstack/react-router";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
@@ -543,14 +546,20 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     (attachment) => !isImageAttachment(attachment) && !isFileAttachment(attachment),
   );
   const userMessage = resolveUserMessagePresentation(row.message);
-  // Messages from other agents fold to one line so the user's own messages stay easy to find.
-  const folded = userMessage.attribution === "agent";
+  // BEGIN LILBOT-HOOK: bot-system-message
+  const botSystemEvent = parseBotSystemEventMessage(userMessage.text);
+  // Messages from other agents and server-injected bot wakeups fold to one line.
+  const folded = userMessage.attribution === "agent" || botSystemEvent !== null;
+  // END LILBOT-HOOK
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const senderShell = useQuietThreadShell(folded ? senderRef : null);
   const senderTitle = senderShell?.title.trim() || row.message.linkedSender?.title.trim();
+  // BEGIN LILBOT-HOOK: bot-system-message
   const senderLabel =
-    senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
+    botSystemEvent?.label ??
+    (senderTitle || gt({ context: "sender of a message from another agent" })`Agent`);
+  // END LILBOT-HOOK
   // Only an environment this client is connected to can open the sender's thread there.
   const linkedSenderEnvironment = useEnvironment(row.message.linkedSender?.environmentId ?? null);
   const canOpenSender =
@@ -660,12 +669,13 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   );
   const promptLink = promptLinkFor(plainText);
   const foldSummary = folded
-    ? composerFileLinksToPlainText(
+    ? (botSystemEvent?.summary ??
+      composerFileLinksToPlainText(
         plainText
           .split(/\r?\n/)
           .find((line) => line.trim().length > 0)
           ?.trim() ?? "",
-      ).trim()
+      ).trim())
     : "";
   const mediaCopyRecords = mediaOnly
     ? resolvedContext.records.flatMap((record) => {

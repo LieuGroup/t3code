@@ -6,11 +6,44 @@ import { useNowMinute } from "~/hooks/useNowMinute";
 import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useEnvironmentQuery } from "~/state/query";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { useOpenBotConversation } from "./useBotPlatform";
 
 const RECENT_SESSION_LIMIT = 20;
+
+const SESSION_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+function formatSessionLabel(session: BotSession): string {
+  if (session.title && session.title.trim().length > 0) return session.title;
+  if (session.kind === "side") return "Routine";
+  if (session.endedAt === null) return "Current session";
+  const startedMs = Date.parse(session.startedAt);
+  if (Number.isFinite(startedMs)) {
+    return `Session · ${SESSION_DATE_FORMATTER.format(startedMs)}`;
+  }
+  return "Earlier session";
+}
+
+function sortSessionsForInspector(sessions: ReadonlyArray<BotSession>): ReadonlyArray<BotSession> {
+  const rank = (session: BotSession): number => {
+    if (session.kind === "main" && session.endedAt === null) return 0;
+    if (session.kind === "main") return 1;
+    if (session.endedAt === null) return 2;
+    return 3;
+  };
+  return sessions.toSorted((left, right) => {
+    const rankDiff = rank(left) - rank(right);
+    if (rankDiff !== 0) return rankDiff;
+    return Date.parse(right.startedAt) - Date.parse(left.startedAt);
+  });
+}
 
 function SessionButton({
   session,
@@ -25,6 +58,9 @@ function SessionButton({
   readonly excerpt?: string;
   readonly onOpen: () => void;
 }) {
+  const isSide = session.kind === "side";
+  const label = formatSessionLabel(session);
+  const showRoutineBadge = isSide && label.trim().toLowerCase() !== "routine";
   return (
     <li>
       <button
@@ -33,10 +69,13 @@ function SessionButton({
         data-current={current}
         className="flex w-full cursor-pointer flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[current=true]:bg-accent"
       >
-        <span className="flex w-full items-center gap-2 text-xs text-foreground">
-          <span className="min-w-0 flex-1 truncate">
-            {session.title ?? (session.endedAt === null ? "Current session" : "Earlier session")}
-          </span>
+        <span className="flex w-full items-center gap-1.5 text-xs text-foreground">
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          {showRoutineBadge ? (
+            <Badge variant="secondary" size="sm">
+              Routine
+            </Badge>
+          ) : null}
           <span className="shrink-0 text-muted-foreground">
             {formatRelativeTimeLabel(session.startedAt, nowMs)}
           </span>
@@ -77,6 +116,8 @@ export function BotInspectorSessions({
           input: { botId: bot.id, query, limit: RECENT_SESSION_LIMIT },
         }),
   );
+
+  const orderedSessions = sortSessionsForInspector(sessions.data?.sessions ?? []);
 
   const startNew = async () => {
     setStarting(true);
@@ -128,7 +169,7 @@ export function BotInspectorSessions({
         )
       ) : (
         <ul className="flex flex-col">
-          {(sessions.data?.sessions ?? []).map((session) => (
+          {orderedSessions.map((session) => (
             <SessionButton
               key={session.id}
               session={session}

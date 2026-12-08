@@ -7,6 +7,7 @@ import type {
   BotAutonomyPolicySetInput,
   BotProfile,
   BotTrigger,
+  BotTriggerCreateInput,
   BotTriggerId,
   EnvironmentId,
   ScopedThreadRef,
@@ -16,6 +17,7 @@ import { Link, useRouter } from "@tanstack/react-router";
 import { LayoutDashboardIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { requestConfirmDialog } from "~/confirmDialog";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useEnvironmentQuery } from "~/state/query";
@@ -282,14 +284,22 @@ function BotInspectorAutonomy({
   const canSetPolicy = useAtomValue(
     botPlatformEnvironment.autonomySetPolicy.permissionAtom(environmentId),
   );
+  const canCreateTrigger = useAtomValue(
+    botPlatformEnvironment.triggersCreate.permissionAtom(environmentId),
+  );
   const canUpdateTrigger = useAtomValue(
     botPlatformEnvironment.triggersUpdate.permissionAtom(environmentId),
+  );
+  const canDeleteTrigger = useAtomValue(
+    botPlatformEnvironment.triggersDelete.permissionAtom(environmentId),
   );
   const canRunTrigger = useAtomValue(
     botPlatformEnvironment.triggersRunNow.permissionAtom(environmentId),
   );
   const setPolicy = useAtomCommand(botPlatformEnvironment.autonomySetPolicy);
+  const createTrigger = useAtomCommand(botPlatformEnvironment.triggersCreate);
   const updateTrigger = useAtomCommand(botPlatformEnvironment.triggersUpdate);
+  const deleteTrigger = useAtomCommand(botPlatformEnvironment.triggersDelete);
   const runTrigger = useAtomCommand(botPlatformEnvironment.triggersRunNow);
 
   const handleUpdatePolicy = async (input: BotAutonomyPolicySetInput) => {
@@ -297,6 +307,44 @@ function BotInspectorAutonomy({
     setSaving(true);
     await setPolicy({ environmentId, input });
     setSaving(false);
+  };
+
+  const handleCreateTrigger = async (input: BotTriggerCreateInput) => {
+    if (!canCreateTrigger || saving) return null;
+    setSaving(true);
+    const result = await createTrigger({ environmentId, input });
+    setSaving(false);
+    if (result._tag !== "Success") return null;
+    toastManager.add({
+      type: "success",
+      title: "Trigger created",
+      description: input.name,
+    });
+    return { revealedWebhookKey: result.value.revealedWebhookKey ?? null };
+  };
+
+  const handleDeleteTrigger = async (trigger: BotTrigger) => {
+    if (!canDeleteTrigger || saving) return;
+    const confirmed = await (requestConfirmDialog(
+      `Delete trigger "${trigger.name}"? This cannot be undone.`,
+      { variant: "destructive" },
+    ) ?? Promise.resolve(false));
+    if (!confirmed) return;
+    setSaving(true);
+    await deleteTrigger({ environmentId, input: { triggerId: trigger.id } });
+    setSaving(false);
+  };
+
+  const handleRotateWebhookKey = async (trigger: BotTrigger): Promise<string | null> => {
+    if (!canUpdateTrigger || saving) return null;
+    setSaving(true);
+    const result = await updateTrigger({
+      environmentId,
+      input: { triggerId: trigger.id, rotateWebhookKey: true },
+    });
+    setSaving(false);
+    if (result._tag !== "Success") return null;
+    return result.value.revealedWebhookKey ?? null;
   };
 
   const handleToggleTrigger = async (trigger: BotTrigger) => {
@@ -371,6 +419,11 @@ function BotInspectorAutonomy({
       disabled={!canSetPolicy || saving}
       defaultExpanded={false}
       onUpdatePolicy={(input) => void handleUpdatePolicy(input)}
+      {...(canCreateTrigger ? { onCreateTrigger: handleCreateTrigger } : {})}
+      {...(canDeleteTrigger
+        ? { onDeleteTrigger: (trigger) => void handleDeleteTrigger(trigger) }
+        : {})}
+      {...(canUpdateTrigger ? { onRotateWebhookKey: handleRotateWebhookKey } : {})}
       {...(canRunTrigger ? { onRunTrigger: (triggerId) => void handleRunTrigger(triggerId) } : {})}
       {...(canUpdateTrigger
         ? { onToggleTrigger: (trigger) => void handleToggleTrigger(trigger) }

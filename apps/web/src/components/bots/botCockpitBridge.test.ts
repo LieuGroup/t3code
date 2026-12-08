@@ -16,6 +16,7 @@ import {
   injectCockpitCsp,
   parseCockpitBridgeMessage,
 } from "./botCockpitBridge";
+import { parseBotSystemEventMessage } from "./botSystemMessage";
 
 const makeSnapshot = (overrides: Partial<BotCockpitAppSnapshot> = {}): BotCockpitAppSnapshot => ({
   botId: BotId.make("bot-1"),
@@ -188,6 +189,7 @@ describe("buildCockpitStateMessage", () => {
       type: "t3bot:state",
       botId: BotId.make("bot-1"),
       versionHash: "a1b2c3d4",
+      theme: "light",
       state: {
         "metrics.mrr": { usd: 4200, delta: 120 },
         "status.note": "healthy",
@@ -232,5 +234,37 @@ describe("buildCockpitStateMessage", () => {
 
     expect(message.state["raw.value"]).toBe("{not-valid-json");
     expect(message.decisions[0]?.proposedAction).toBe("plain-text-action");
+    expect(buildCockpitStateMessage(snapshot, [decision], "dark").theme).toBe("dark");
+  });
+});
+
+describe("parseBotSystemEventMessage", () => {
+  it("recognizes worker, decision, and routine wakeup messages while ignoring user text", () => {
+    expect(
+      parseBotSystemEventMessage(
+        "[Worker update]\n- [completed] Slice 4 audit (threadId: mcp:123): findings...",
+      ),
+    ).toEqual({
+      label: "Worker update",
+      summary: "completed · Slice 4 audit",
+    });
+
+    expect(
+      parseBotSystemEventMessage(
+        "[Decision resolved: Ship Slice 4]\nResolution: approve (state: approved)",
+      ),
+    ).toEqual({
+      label: "Decision resolved",
+      summary: "Ship Slice 4 · approve",
+    });
+
+    expect(
+      parseBotSystemEventMessage("[Routine update: PR watch] (threadId: t1)\n2 PRs failing"),
+    ).toEqual({
+      label: "Routine · PR watch",
+      summary: "2 PRs failing",
+    });
+
+    expect(parseBotSystemEventMessage("Hello, can you review this PR?")).toBeNull();
   });
 });

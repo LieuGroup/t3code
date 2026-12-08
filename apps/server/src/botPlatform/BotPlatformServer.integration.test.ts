@@ -1068,15 +1068,29 @@ describe("BotPlatform server integration", () => {
           assert.strictEqual(routineHistory.hits[0]?.source, "routine");
 
           // 3. Running again within 3 days reuses the same routine side session; NOTIFY escalates.
-          const hookTrigger = yield* loops.createTrigger({
+          const createdWebhook = yield* server.triggersCreate({
             botId: bot.id,
             name: "ci-hook",
             kind: "webhook",
             prompt: "Investigate webhook alert.",
-            webhookKey: "secret-hook-123",
           });
+          assert.isNull(createdWebhook.trigger.webhookKey);
+          assert.isString(createdWebhook.revealedWebhookKey);
+          const listedHooks = yield* server.triggersList({ botId: bot.id });
+          const listedCiHook = listedHooks.triggers.find((t) => t.id === createdWebhook.trigger.id);
+          assert.isNull(listedCiHook?.webhookKey);
+          const rotatedWebhook = yield* server.triggersUpdate({
+            triggerId: createdWebhook.trigger.id,
+            rotateWebhookKey: true,
+          });
+          assert.isString(rotatedWebhook.revealedWebhookKey);
+          assert.notStrictEqual(
+            rotatedWebhook.revealedWebhookKey,
+            createdWebhook.revealedWebhookKey,
+          );
+          const hookTrigger = rotatedWebhook.trigger;
           const hookOutcome = yield* server.triggerWebhook({
-            webhookKey: "secret-hook-123",
+            webhookKey: rotatedWebhook.revealedWebhookKey!,
             payload: '{"build":"red"}',
           });
           assert.strictEqual(hookOutcome.status, "started");

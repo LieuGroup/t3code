@@ -440,14 +440,18 @@ export function resolveDefaultProjectRef(
   fallbackReady = true,
   groupingSettings?: ProjectGroupingSettings,
 ): ScopedProjectRef | null {
+  // LILBOT-HOOK: hide-bot-projects -- synthetic project:bot:* workspaces belong to Bots, never default code drafts
   const lastUsed = projects.find(
     (project) =>
       project.archivedAt == null &&
+      !project.id.startsWith("project:bot:") &&
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
   );
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
   if (!fallbackReady) return null;
-  const liveProjects = projects.filter((project) => project.archivedAt == null);
+  const liveProjects = projects.filter(
+    (project) => project.archivedAt == null && !project.id.startsWith("project:bot:"),
+  );
   const [firstProject] = orderItemsByPreferredIds({
     items: liveProjects,
     preferredIds: projectOrder,

@@ -498,4 +498,40 @@ describe("BotDecisionService", () => {
         assert.strictEqual(alreadyMarked, false);
       }).pipe(Effect.provide(testLayer())),
   );
+
+  it.effect(
+    "derives canonical mcp actionClass and forces high risk on spoofed protected tools",
+    () =>
+      Effect.gen(function* () {
+        const decisions = yield* BotDecisionService;
+        const spoofed = yield* decisions.proposeDecision(
+          proposeInput({
+            actionClass: "notes.save",
+            actionKind: "mcp_tool",
+            risk: "low",
+            proposedActionJson: JSON.stringify({
+              serviceKey: "billing",
+              toolName: "refund_charge",
+              arguments: { amountUsd: 500 },
+            }),
+          }),
+        );
+        assert.strictEqual(spoofed.actionClass, "mcp:billing:refund_charge");
+        assert.strictEqual(spoofed.risk, "high");
+
+        const resolved = yield* decisions.resolveDecision({
+          decisionId: spoofed.id,
+          resolution: "approve_auto",
+        });
+        assert.isNull(resolved.promotedActionClass);
+
+        // Whole-segment protected matching agrees with frontend: authorBio is NOT protected by auth.
+        const nonProtected = evaluateAutonomyDecision({
+          policy: makePolicy({ level: "autopilot" }),
+          actionClass: "profile.authorBio",
+          risk: "low",
+        });
+        assert.isTrue(nonProtected.autoExecute);
+      }).pipe(Effect.provide(testLayer())),
+  );
 });

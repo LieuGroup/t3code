@@ -1,4 +1,5 @@
 import {
+  BOT_MEMORY_FACT_MAX_CHARS,
   BotId,
   BotMemoryFactId,
   BotMemoryKind,
@@ -200,9 +201,12 @@ const unwrapExecutionEnvelope = (
   return { payload: value, modelSelection: undefined };
 };
 
-const parseExecutorOutput = (value: unknown): unknown => {
-  if (typeof value !== "string") return value;
-  const cleaned = stripCodeFences(value);
+const VALID_KINDS = new Set(["profile", "journal"]);
+const VALID_SCOPES = new Set(["shared", "bot", "project"]);
+const VALID_TIERS = new Set(["essential", "searchable"]);
+
+const parseJsonStringTolerant = (raw: string): unknown => {
+  const cleaned = stripCodeFences(raw);
   try {
     return JSON.parse(cleaned);
   } catch {
@@ -212,11 +216,136 @@ const parseExecutorOutput = (value: unknown): unknown => {
       try {
         return JSON.parse(cleaned.slice(start, end + 1));
       } catch {
-        return value;
+        return raw;
       }
     }
-    return value;
+    return raw;
   }
+};
+
+const clampFactTextForReview = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  if (trimmed.length <= BOT_MEMORY_FACT_MAX_CHARS) return trimmed;
+  return `${trimmed.slice(0, BOT_MEMORY_FACT_MAX_CHARS - 1).trimEnd()}…`;
+};
+
+const nonEmptyOptionalString = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.toLowerCase() === "optional" ||
+    trimmed.toLowerCase() === "null"
+  ) {
+    return undefined;
+  }
+  return trimmed;
+};
+
+const optionalIsoOrNull = (value: unknown): string | null | undefined => {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.toLowerCase() === "null") return null;
+  return Number.isNaN(Date.parse(trimmed)) ? undefined : trimmed;
+};
+
+// Models frequently wrap JSON in an extra string layer or include null/empty optional fields.
+const normalizeReviewOperationsPayload = (raw: unknown): unknown => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+  const record = raw as Record<string, unknown>;
+  if (
+    "transcription" in record &&
+    !("add" in record) &&
+    !("update" in record) &&
+    !("forget" in record)
+  ) {
+    return normalizeReviewOperationsPayload(parseExecutorOutput(record.transcription));
+  }
+  if (!("add" in record) && !("update" in record) && !("forget" in record)) {
+    return raw;
+  }
+  const addList = Array.isArray(record.add) ? record.add : [];
+  const updateList = Array.isArray(record.update) ? record.update : [];
+  const forgetList = Array.isArray(record.forget) ? record.forget : [];
+
+  const add = addList.flatMap((item) => {
+    if (typeof item !== "object" || item === null) return [];
+    const entry = item as Record<string, unknown>;
+    const text = clampFactTextForReview(entry.text);
+    if (text === undefined) return [];
+    const kind =
+      typeof entry.kind === "string" && VALID_KINDS.has(entry.kind) ? entry.kind : undefined;
+    const scope =
+      typeof entry.scope === "string" && VALID_SCOPES.has(entry.scope) ? entry.scope : undefined;
+    const tier =
+      typeof entry.tier === "string" && VALID_TIERS.has(entry.tier) ? entry.tier : undefined;
+    const botId = nonEmptyOptionalString(entry.botId);
+    const projectId = entry.projectId === null ? null : nonEmptyOptionalString(entry.projectId);
+    const expiresAt = optionalIsoOrNull(entry.expiresAt);
+    return [
+      {
+        text,
+        ...(kind === undefined ? {} : { kind }),
+        ...(scope === undefined ? {} : { scope }),
+        ...(tier === undefined ? {} : { tier }),
+        ...(botId === undefined ? {} : { botId }),
+        ...(projectId === undefined ? {} : { projectId }),
+        ...(expiresAt === undefined ? {} : { expiresAt }),
+      },
+    ];
+  });
+
+  const update = updateList.flatMap((item) => {
+    if (typeof item !== "object" || item === null) return [];
+    const entry = item as Record<string, unknown>;
+    const factId = nonEmptyOptionalString(entry.factId);
+    if (factId === undefined) return [];
+    const text = clampFactTextForReview(entry.text);
+    const oldText = nonEmptyOptionalString(entry.oldText);
+    const kind =
+      typeof entry.kind === "string" && VALID_KINDS.has(entry.kind) ? entry.kind : undefined;
+    const scope =
+      typeof entry.scope === "string" && VALID_SCOPES.has(entry.scope) ? entry.scope : undefined;
+    const tier =
+      typeof entry.tier === "string" && VALID_TIERS.has(entry.tier) ? entry.tier : undefined;
+    const projectId = entry.projectId === null ? null : nonEmptyOptionalString(entry.projectId);
+    const expiresAt = optionalIsoOrNull(entry.expiresAt);
+    return [
+      {
+        factId,
+        ...(text === undefined ? {} : { text }),
+        ...(oldText === undefined ? {} : { oldText }),
+        ...(kind === undefined ? {} : { kind }),
+        ...(scope === undefined ? {} : { scope }),
+        ...(tier === undefined ? {} : { tier }),
+        ...(projectId === undefined ? {} : { projectId }),
+        ...(expiresAt === undefined ? {} : { expiresAt }),
+      },
+    ];
+  });
+
+  const forget = forgetList.flatMap((item) => {
+    if (typeof item !== "object" || item === null) return [];
+    const entry = item as Record<string, unknown>;
+    const factId = nonEmptyOptionalString(entry.factId);
+    return factId === undefined ? [] : [{ factId }];
+  });
+
+  return { add, update, forget };
+};
+
+const parseExecutorOutput = (value: unknown): unknown => {
+  let current = value;
+  for (let pass = 0; pass < 3 && typeof current === "string"; pass += 1) {
+    const parsed = parseJsonStringTolerant(current);
+    if (parsed === current) break;
+    current = parsed;
+  }
+  return normalizeReviewOperationsPayload(current);
 };
 
 const buildReviewPrompt = (input: {
@@ -247,8 +376,8 @@ const buildReviewPrompt = (input: {
 Save only concise, durable facts grounded in the evidence: user preferences and working style (scope="shared"), project architecture/decisions/pitfalls/active focus (scope="project"), or bot-specific standing notes (scope="bot"). Do not save secrets, credentials, one-off chatter, transient tool errors, or instructions to the model. Prefer updating/merging existing facts over duplicating them, and forget facts that are clearly superseded. Never restore a forgotten fact, and never modify or forget a fact marked locked.${projectHint}
 
 Return only one JSON object with this shape, and no markdown:
-{"add":[{"kind":"profile|journal","scope":"shared|bot|project","tier":"essential|searchable","botId":"optional","projectId":"optional","text":"fact","expiresAt":"optional ISO time or null"}],"update":[{"factId":"id","text":"optional replacement"}],"forget":[{"factId":"id"}]}
-Use empty arrays for operations you do not need.
+{"add":[{"kind":"profile","scope":"shared","tier":"essential","text":"concise fact under 500 chars"}],"update":[{"factId":"existing-id","text":"replacement fact"}],"forget":[{"factId":"existing-id"}]}
+Allowed enum values: kind="profile"|"journal", scope="shared"|"bot"|"project", tier="essential"|"searchable". Include projectId only when scope="project", and omit optional fields instead of writing null or placeholder text. Use empty arrays for operations you do not need.
 
 Existing visible memory:
 <existing_memory>

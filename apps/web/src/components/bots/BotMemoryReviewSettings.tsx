@@ -6,6 +6,7 @@ import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { SettingsRow, SettingsSection } from "../settings/settingsLayout";
+import { Badge } from "../ui/badge";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { BotModelSelect } from "./BotModelSelect";
@@ -51,7 +52,11 @@ export function BotMemoryReviewSettings({
               ))}
             </SelectPopup>
           </Select>
-        ) : null
+        ) : (
+          <Badge variant="secondary" size="sm">
+            {bot.name}
+          </Badge>
+        )
       }
     >
       <SettingsRow

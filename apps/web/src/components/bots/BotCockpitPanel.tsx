@@ -14,6 +14,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { useTheme } from "~/hooks/useTheme";
+import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -46,13 +48,7 @@ const UPDATED_BY_LABELS: Readonly<Record<BotStateUpdatedBy, string>> = {
 };
 
 const BUILD_COCKPIT_PROMPT =
-  'Build a clean, minimal Living Cockpit in app/index.html inside your workspace. Listen for window "message" events with type "t3bot:state" (which provides botId, versionHash, state, and decisions), post { type: "t3bot:ready" } on load, and use { type: "t3bot:sendPrompt", prompt } or { type: "t3bot:triggerRun", triggerId } for interactive actions. Decisions are always approved from the host UI.';
-
-function formatShortVersionHash(versionHash: string | null | undefined): string | null {
-  if (!versionHash) return null;
-  const bare = versionHash.replace(/^sha256:/i, "").trim();
-  return bare.length > 0 ? bare.slice(0, 8) : null;
-}
+  'Build a clean, minimal Living Cockpit in app/index.html inside your workspace. Listen for window "message" events with type "t3bot:state" (which provides botId, versionHash, theme ("light"|"dark"), state, and decisions), adapt to light/dark theme, post { type: "t3bot:ready" } on load, and use { type: "t3bot:sendPrompt", prompt } or { type: "t3bot:triggerRun", triggerId } for interactive actions. Decisions are always approved from the host UI.';
 
 function formatStateValue(valueJson: string): string {
   const trimmed = valueJson.trim();
@@ -60,7 +56,7 @@ function formatStateValue(valueJson: string): string {
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (typeof parsed === "string") return parsed;
-    return JSON.stringify(parsed);
+    return JSON.stringify(parsed, null, 2);
   } catch {
     return trimmed;
   }
@@ -110,10 +106,10 @@ function BotCockpitStateTable({
                       <TableCell>
                         <span className="font-mono text-xs text-foreground">{entry.key}</span>
                       </TableCell>
-                      <TableCell className="w-full max-w-0 whitespace-normal">
-                        <span className="block break-all font-mono text-xs text-muted-foreground">
+                      <TableCell className="w-full max-w-0 whitespace-normal align-top">
+                        <pre className="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground">
                           {formattedValue}
-                        </span>
+                        </pre>
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
                         <Badge variant="outline" size="sm">
@@ -181,6 +177,8 @@ export function BotCockpitPanel({
 }: BotCockpitPanelProps) {
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
+  const { resolvedTheme } = useTheme();
+  const cockpitTheme: "light" | "dark" = resolvedTheme === "dark" ? "dark" : "light";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const lastActionAtRef = useRef(0);
   const [view, setView] = useState<CockpitViewMode>("cockpit");
@@ -189,9 +187,14 @@ export function BotCockpitPanel({
   const hasApp = Boolean(snapshot?.hasApp && snapshot.entryHtml);
   const activeView: CockpitViewMode = hasApp ? view : "cockpit";
   const pendingDecisions = selectPendingBotDecisions(decisions, nowMs);
-  const shortHash = formatShortVersionHash(snapshot?.versionHash);
+  const updatedLabel =
+    snapshot?.updatedAt != null
+      ? `Updated ${formatRelativeTimeLabel(snapshot.updatedAt, nowMs)}`
+      : null;
   const stateMessage =
-    hasApp && snapshot !== null ? buildCockpitStateMessage(snapshot, decisions) : null;
+    hasApp && snapshot !== null
+      ? buildCockpitStateMessage(snapshot, decisions, cockpitTheme)
+      : null;
   const hardenedSrcDoc =
     hasApp && snapshot?.entryHtml != null ? injectCockpitCsp(snapshot.entryHtml) : null;
 
@@ -268,10 +271,10 @@ export function BotCockpitPanel({
               <Badge variant="success" size="sm">
                 Live
               </Badge>
-              {shortHash ? (
-                <Badge variant="outline" size="sm">
-                  {shortHash}
-                </Badge>
+              {updatedLabel ? (
+                <span className="hidden truncate text-2xs text-muted-foreground sm:inline">
+                  {updatedLabel}
+                </span>
               ) : null}
             </>
           ) : (

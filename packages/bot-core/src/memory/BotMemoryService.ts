@@ -1,4 +1,5 @@
 import {
+  BOT_MEMORY_FACT_MAX_CHARS,
   type BotId,
   type BotMemoryAuthor,
   type BotMemoryBudgetSummary,
@@ -257,6 +258,14 @@ interface FactRow {
   readonly forgotten_at: string | null;
 }
 
+const clampMemoryFactText = (text: string): BotMemoryFact["text"] => {
+  const trimmed = text.trim();
+  if (trimmed.length <= BOT_MEMORY_FACT_MAX_CHARS) {
+    return trimmed as BotMemoryFact["text"];
+  }
+  return `${trimmed.slice(0, BOT_MEMORY_FACT_MAX_CHARS - 1).trimEnd()}…` as BotMemoryFact["text"];
+};
+
 const rowToFact = (row: FactRow): BotMemoryFact => ({
   id: row.id as BotMemoryFactId,
   botId: row.bot_id as BotId | null,
@@ -267,7 +276,7 @@ const rowToFact = (row: FactRow): BotMemoryFact => ({
   state: row.state,
   author: row.author,
   via: row.via,
-  text: row.text as BotMemoryFact["text"],
+  text: clampMemoryFactText(row.text),
   userLocked: row.user_locked !== 0,
   expiresAt: row.expires_at,
   createdAt: row.created_at,
@@ -637,12 +646,13 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const safetyViolation = validateMemoryText(input.text);
         if (safetyViolation !== null) return yield* safetyViolation;
+        const factText = clampMemoryFactText(input.text);
         const missing = missingScopeField(input.scope, input.botId, input.projectId);
         if (missing !== null) {
           return yield* new BotMemoryScopeError({ scope: input.scope, missingField: missing });
         }
 
-        const normalizedText = normalizeMemoryText(input.text);
+        const normalizedText = normalizeMemoryText(factText);
         const botId = input.botId ?? null;
         const projectId = input.projectId ?? null;
         const activeDuplicate = yield* findDuplicate({
@@ -684,7 +694,7 @@ const make = Effect.gen(function* () {
           state: "active",
           author: actor.author,
           via: actor.via,
-          text: input.text,
+          text: factText,
           userLocked: input.userLocked ?? false,
           expiresAt: input.expiresAt ?? null,
           createdAt: now,
@@ -720,7 +730,10 @@ const make = Effect.gen(function* () {
         }
 
         const next = {
-          text: input.text ?? existing.text,
+          text:
+            input.text !== undefined
+              ? clampMemoryFactText(input.text)
+              : clampMemoryFactText(existing.text),
           kind: input.kind ?? existing.kind,
           scope: input.scope ?? existing.scope,
           tier: input.tier ?? existing.tier,

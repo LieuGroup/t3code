@@ -47,7 +47,10 @@ function IndexDraftLanding() {
 
   const mostRecentProject =
     sortScopedProjectsForSidebar(
-      projects.filter((project) => project.archivedAt == null),
+      // LILBOT-HOOK: hide-bot-projects -- synthetic project:bot:* workspaces belong to Bots, never the home draft
+      projects.filter(
+        (project) => project.archivedAt == null && !project.id.startsWith("project:bot:"),
+      ),
       threads,
       "updated_at",
     )[0] ?? null;

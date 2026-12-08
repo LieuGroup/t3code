@@ -1,5 +1,6 @@
 import {
   DEFAULT_BOT_PROTECTED_DOMAINS,
+  isBotActionClassProtected,
   type BotDecision,
   type BotDecisionActionKind,
   type BotDecisionId,
@@ -18,6 +19,8 @@ import {
   XCircleIcon,
 } from "lucide-react";
 import { useState } from "react";
+
+import { useNowMinute } from "~/hooks/useNowMinute";
 
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
@@ -67,19 +70,17 @@ const SETTLED_PRESENTATION: Readonly<
   expired: { label: "Expired", alertVariant: "warning", badgeVariant: "warning" },
 };
 
-function isProtectedActionClass(
-  actionClass: string,
-  protectedDomains: ReadonlyArray<string>,
-): boolean {
-  const normalizedClass = actionClass.trim().toLowerCase();
-  if (normalizedClass.length === 0) return false;
-  const segments = normalizedClass.split(/[.:/_\-\s]+/).filter((part) => part.length > 0);
-  for (const rawDomain of protectedDomains) {
-    const domain = rawDomain.trim().toLowerCase();
-    if (domain.length === 0) continue;
-    if (normalizedClass === domain || segments.includes(domain)) return true;
-  }
-  return false;
+function formatExpiryCountdown(expiresAt: string | null, nowMs: number): string | null {
+  if (expiresAt === null) return null;
+  const expiresMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expiresMs)) return null;
+  const remainingMs = expiresMs - nowMs;
+  if (remainingMs <= 0) return "Expired";
+  const remainingMinutes = Math.ceil(remainingMs / 60_000);
+  if (remainingMinutes < 60) return `Expires in ${remainingMinutes}m`;
+  const remainingHours = Math.ceil(remainingMinutes / 60);
+  if (remainingHours < 48) return `Expires in ${remainingHours}h`;
+  return `Expires in ${Math.ceil(remainingHours / 24)}d`;
 }
 
 function formatProposedAction(rawJson: string): string {
@@ -120,26 +121,36 @@ export function BotDecisionCard({
   protectedDomains = DEFAULT_BOT_PROTECTED_DOMAINS,
   surface = "default",
 }: BotDecisionCardProps) {
+  const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
+  const [confirmHighRiskId, setConfirmHighRiskId] = useState<BotDecisionId | null>(null);
   const [tweakDraft, setTweakDraft] = useState<{
     readonly decisionId: BotDecisionId;
     readonly note: string;
   } | null>(null);
 
-  if (decision.state !== "pending") {
-    const settled = SETTLED_PRESENTATION[decision.state];
+  const effectiveState: BotDecisionState =
+    decision.state === "pending" &&
+    decision.expiresAt !== null &&
+    Number.isFinite(Date.parse(decision.expiresAt)) &&
+    Date.parse(decision.expiresAt) <= nowMs
+      ? "expired"
+      : decision.state;
+
+  if (effectiveState !== "pending") {
+    const settled = SETTLED_PRESENTATION[effectiveState];
     return (
       <Alert
         variant={settled.alertVariant}
         surface={surface}
         controlAlignment="first-line"
         data-slot="bot-decision-card"
-        data-state={decision.state}
+        data-state={effectiveState}
       >
-        {decision.state === "rejected" ? (
+        {effectiveState === "rejected" ? (
           <XCircleIcon />
-        ) : decision.state === "expired" ? (
+        ) : effectiveState === "expired" ? (
           <ClockIcon />
-        ) : decision.state === "tweaked" ? (
+        ) : effectiveState === "tweaked" ? (
           <SlidersHorizontalIcon />
         ) : (
           <CheckCircle2Icon />
@@ -165,8 +176,10 @@ export function BotDecisionCard({
   }
 
   const riskBadge = RISK_BADGES[decision.risk];
-  const isProtected = isProtectedActionClass(decision.actionClass, protectedDomains);
+  const isProtected = isBotActionClassProtected(decision.actionClass, protectedDomains);
   const canAutoAllow = decision.risk !== "high" && !isProtected && decision.actionKind !== "custom";
+  const expiryLabel = formatExpiryCountdown(decision.expiresAt, nowMs);
+  const awaitingHighRiskConfirm = confirmHighRiskId === decision.id;
   const proposedPreview = formatProposedAction(decision.proposedActionJson);
   const evidenceItems = buildKeyedEvidence(decision.evidence);
   const hasDetails = evidenceItems.length > 0 || proposedPreview.length > 0;
@@ -206,6 +219,12 @@ export function BotDecisionCard({
             <Badge variant="warning" size="sm">
               <LockIcon />
               Protected
+            </Badge>
+          ) : null}
+          {expiryLabel !== null ? (
+            <Badge variant="outline" size="sm">
+              <ClockIcon />
+              {expiryLabel}
             </Badge>
           ) : null}
         </div>
@@ -289,13 +308,43 @@ export function BotDecisionCard({
         ) : null}
 
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
-          <Button
-            size="xs"
-            disabled={busy}
-            onClick={() => onResolve({ decisionId: decision.id, resolution: "approve" })}
-          >
-            Approve
-          </Button>
+          {decision.risk === "high" && awaitingHighRiskConfirm ? (
+            <>
+              <Button
+                size="xs"
+                variant="destructive"
+                disabled={busy}
+                onClick={() => {
+                  setConfirmHighRiskId(null);
+                  onResolve({ decisionId: decision.id, resolution: "approve" });
+                }}
+              >
+                Confirm high-risk approve
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => setConfirmHighRiskId(null)}
+              >
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="xs"
+              disabled={busy}
+              onClick={() => {
+                if (decision.risk === "high") {
+                  setConfirmHighRiskId(decision.id);
+                  return;
+                }
+                onResolve({ decisionId: decision.id, resolution: "approve" });
+              }}
+            >
+              Approve
+            </Button>
+          )}
           {canAutoAllow ? (
             <Button
               size="xs"

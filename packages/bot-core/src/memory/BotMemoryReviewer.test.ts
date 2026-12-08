@@ -268,4 +268,39 @@ describe("BotMemoryReviewer", () => {
       assert.strictEqual(result.claimedTurns, 1);
     }).pipe(Effect.provide(reviewerTestLayer(executeEmpty))),
   );
+
+  it.effect(
+    "normalizes null/placeholder optional fields and >500-char facts from review models",
+    () => {
+      const messyOutput = JSON.stringify(
+        JSON.stringify({
+          add: [
+            {
+              kind: "profile",
+              scope: "shared",
+              tier: "essential",
+              botId: null,
+              projectId: "optional",
+              expiresAt: "optional ISO time",
+              text: `User prefers concise Vietnamese answers. ${"x".repeat(520)}`,
+            },
+            { text: "   " },
+          ],
+          update: null,
+          forget: [],
+        }),
+      );
+      return Effect.gen(function* () {
+        const reviewer = yield* BotMemoryReviewer;
+        const memory = yield* BotMemoryService;
+        yield* enqueue(reviewer, "turn-messy");
+        const result = yield* reviewer.runReviewForBot(botA);
+        assert.strictEqual(result.status, "done");
+        assert.strictEqual(result.appliedAddCount, 1);
+        const listed = yield* memory.listFacts({ visibleToBotId: botA });
+        assert.strictEqual(listed.facts.length, 1);
+        assert.strictEqual(listed.facts[0]?.text.length, 500);
+      }).pipe(Effect.provide(reviewerTestLayer(() => Effect.succeed(messyOutput))));
+    },
+  );
 });
