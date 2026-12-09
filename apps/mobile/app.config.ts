@@ -12,6 +12,21 @@ process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
+// BEGIN LILBOT-HOOK: lilbot-ios-release
+const isLilBotIosRelease =
+  process.env.LILBOT_IOS_RELEASE === "1" || repoEnv.LILBOT_IOS_RELEASE === "1";
+const lilBotIosBundleIdentifier =
+  process.env.LILBOT_IOS_BUNDLE_ID?.trim() ||
+  repoEnv.LILBOT_IOS_BUNDLE_ID?.trim() ||
+  "com.lilbot.app";
+const lilBotIosTeamId =
+  process.env.LILBOT_IOS_TEAM_ID?.trim() || repoEnv.LILBOT_IOS_TEAM_ID?.trim() || "R8GJL3N9WX";
+const lilBotIosBuildNumber =
+  process.env.LILBOT_IOS_BUILD_NUMBER?.trim() || repoEnv.LILBOT_IOS_BUILD_NUMBER?.trim();
+const lilBotAppIcon = "./assets/bots/lilbot-app-icon-1024.png";
+// Standalone LilBot TestFlight builds sign a single bundle ID without Ping's extensions/app groups.
+const stripsThirdPartyIosCapabilities = isIosPersonalTeamBuild || isLilBotIosRelease;
+// END LILBOT-HOOK
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
@@ -114,9 +129,12 @@ function resolveAppVariant(value: string | undefined): AppVariant {
 const variant = VARIANT_CONFIG[APP_VARIANT];
 // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
 const HOSTED_APP_HOST = "app.t3.codes";
-const iosBundleIdentifier = isIosPersonalTeamBuild
-  ? personalTeamBundleIdentifier!
-  : variant.iosBundleIdentifier;
+// LILBOT-HOOK: lilbot-ios-release
+const iosBundleIdentifier = isLilBotIosRelease
+  ? lilBotIosBundleIdentifier
+  : isIosPersonalTeamBuild
+    ? personalTeamBundleIdentifier!
+    : variant.iosBundleIdentifier;
 
 const dmSansFonts = {
   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",
@@ -211,8 +229,9 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
   "expo-sharing",
   {
     ios: {
-      // Personal Teams cannot sign App Groups or extension targets; keep local builds usable.
-      enabled: !isIosPersonalTeamBuild,
+      // Personal Teams and standalone LilBot releases skip extension targets and App Groups.
+      // LILBOT-HOOK: lilbot-ios-release
+      enabled: !stripsThirdPartyIosCapabilities,
       extensionBundleIdentifier: `${iosBundleIdentifier}.sharing`,
       appGroupId: `group.${iosBundleIdentifier}`,
       activationRule: {
@@ -234,39 +253,46 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 // Match iOS PostScript names on Android so RN and the native composer share fonts before runtime loading.
 
 const config: ExpoConfig = {
-  name: variant.appName,
-  slug: "t3-code",
+  // BEGIN LILBOT-HOOK: lilbot-ios-release
+  name: isLilBotIosRelease ? "LilBot" : variant.appName,
+  slug: isLilBotIosRelease ? "lilbot" : "t3-code",
   platforms: ["ios", "android"],
-  scheme: variant.scheme,
+  scheme: isLilBotIosRelease ? "lilbot" : variant.scheme,
   version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.5.0",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
     policy: runtimeVersionPolicy,
   },
   orientation: "portrait",
-  icon: variant.assets.appIcon,
+  icon: isLilBotIosRelease ? lilBotAppIcon : variant.assets.appIcon,
   userInterfaceStyle: "automatic",
   updates: {
-    enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
+    enabled: isLilBotIosRelease ? false : repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
     url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
     checkAutomatically: "ON_LOAD",
     fallbackToCacheTimeout: 0,
   },
   ios: {
-    icon: variant.assets.iosIcon,
+    icon: isLilBotIosRelease ? lilBotAppIcon : variant.assets.iosIcon,
+    ...(isLilBotIosRelease && lilBotIosBuildNumber ? { buildNumber: lilBotIosBuildNumber } : {}),
     supportsTablet: true,
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
-    appleTeamId: "ARK85ZXQ4Z",
-    associatedDomains: [
-      `applinks:${variant.relyingParty}`,
-      `webcredentials:${variant.relyingParty}`,
-      `applinks:${HOSTED_APP_HOST}`,
-    ],
+    appleTeamId: isLilBotIosRelease ? lilBotIosTeamId : "ARK85ZXQ4Z",
+    associatedDomains: isLilBotIosRelease
+      ? []
+      : [
+          `applinks:${variant.relyingParty}`,
+          `webcredentials:${variant.relyingParty}`,
+          `applinks:${HOSTED_APP_HOST}`,
+        ],
     entitlements: {
-      "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
+      "keychain-access-groups": [
+        `$(AppIdentifierPrefix)${isLilBotIosRelease ? iosBundleIdentifier : variant.iosBundleIdentifier}`,
+      ],
     },
+    // END LILBOT-HOOK
     infoPlist: {
       UISupportedInterfaceOrientations: [
         "UIInterfaceOrientationPortrait",
@@ -375,7 +401,8 @@ const config: ExpoConfig = {
     ],
     "expo-secure-store",
     "expo-sqlite",
-    ...(isIosPersonalTeamBuild
+    // LILBOT-HOOK: lilbot-ios-release
+    ...(stripsThirdPartyIosCapabilities
       ? [sharingPlugin]
       : ["./plugins/withShareExtensionDisplayName.cjs", sharingPlugin]),
     [
@@ -387,7 +414,8 @@ const config: ExpoConfig = {
       },
     ],
     // Gate Clerk here: withoutIosPersonalTeamCapabilities runs too early to strip its entitlement.
-    ["@clerk/expo", { theme: "./clerk-theme.json", appleSignIn: !isIosPersonalTeamBuild }],
+    // LILBOT-HOOK: lilbot-ios-release
+    ["@clerk/expo", { theme: "./clerk-theme.json", appleSignIn: !stripsThirdPartyIosCapabilities }],
     "expo-web-browser",
     [
       "expo-quick-actions",
@@ -464,7 +492,10 @@ const config: ExpoConfig = {
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
-    ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
+    // LILBOT-HOOK: lilbot-ios-release
+    ...(!stripsThirdPartyIosCapabilities
+      ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin]
+      : []),
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidInputBackground.cjs",
@@ -475,7 +506,10 @@ const config: ExpoConfig = {
     "./plugins/withAndroidWindowDisplayMetrics.cjs",
     "./plugins/withAndroidTabletOrientation.cjs",
     "./plugins/withAndroidFreshLaunchIntent.cjs",
-    ...(isIosPersonalTeamBuild ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
+    // LILBOT-HOOK: lilbot-ios-release
+    ...(stripsThirdPartyIosCapabilities
+      ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"]
+      : []),
   ],
   extra: {
     appVariant: APP_VARIANT,

@@ -7,9 +7,11 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="theme-color" content="#000000" />
-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- BEGIN LILBOT-HOOK: lilbot-brand-icons -->
+    <link rel="icon" href="/lilbot/favicon.ico" sizes="48x48" />
+    <link rel="apple-touch-icon" href="/lilbot/apple-touch-icon.png" />
+    <link rel="manifest" href="/lilbot/manifest.webmanifest" />
+    <!-- END LILBOT-HOOK -->
     <script>
       (() => {
         const LIGHT_BACKGROUND = "#ffffff";
@@ -696,7 +698,8 @@
     <div id="root">
       <div id="boot-shell">
         <div id="boot-shell-card" aria-label="T3 Code splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
+          <!-- LILBOT-HOOK: lilbot-brand-icons -->
+          <img id="boot-shell-logo" src="/lilbot/apple-touch-icon.png" alt="LilBot" />
           <p id="boot-shell-progress" role="status" aria-live="polite"></p>
         </div>
       </div>
