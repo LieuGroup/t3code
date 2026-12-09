@@ -785,6 +785,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     <BotsListSection
       searchQuery={props.searchQuery}
       selectedThreadKey={selectedThreadKey}
+      selectedEnvironmentId={options.selectedEnvironmentId}
       pane="sidebar"
     />
   );

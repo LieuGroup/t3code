@@ -7,11 +7,13 @@ import { selectPendingBotDecisions } from "@t3tools/client-runtime/state/bot-pla
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import { useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
-import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-reanimated";
+import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useResolveClassNames } from "uniwind";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Sheet } from "../../components/ui/Sheet";
 import { useNowMinuteMs } from "../../lib/clock";
 import { botPlatformEnvironment } from "../../state/botPlatform";
 import { useEnvironmentQuery } from "../../state/query";
@@ -56,63 +58,81 @@ export function BotSessionBanner(props: {
 }
 
 /**
- * The decisions a bot waits on, stacked inside the composer overlay above the composer and any
- * model notices so cards never collide with them and the feed lifts cleanly above the whole panel.
+ * Compact 1-line approval pill above the composer when a bot hits a protected/spend gate.
+ * Tapping opens a full Sheet so decisions never hijack the chat viewport.
  */
 export function BotThreadDecisionCards(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: string;
-  readonly maxHeight: DerivedValue<number>;
 }) {
+  const insets = useSafeAreaInsets();
   const context = useBotThread(props.environmentId, props.threadId);
   const nowMs = useNowMinuteMs();
   const queue = useBotDecisionQueue(props.environmentId, context?.bot.id ?? null);
-  const { maxHeight } = props;
-  const heightStyle = useAnimatedStyle(() => ({
-    maxHeight: Math.min(360, Math.max(0, maxHeight.value * 0.65)),
-  }));
+  const [sheetOpen, setSheetOpen] = useState(false);
   if (context === null) return null;
   const pending = selectPendingBotDecisions(queue.decisions, nowMs);
   if (pending.length === 0 && queue.error === null) return null;
+  const firstTitle = pending[0]?.title.trim() ?? "";
+  const summary =
+    pending.length === 0
+      ? "Approval error"
+      : pending.length === 1
+        ? firstTitle.length > 0
+          ? `1 approval · ${firstTitle}`
+          : "1 approval waiting"
+        : `${pending.length} approvals waiting`;
   return (
-    <Animated.View style={heightStyle} className="shrink-0 overflow-hidden">
-      <View
-        pointerEvents="none"
-        className={
-          Platform.OS === "android"
-            ? "absolute inset-0 bg-screen"
-            : "absolute inset-0 bg-linear-to-b from-screen/0 via-screen/85 to-screen/95"
-        }
-      />
-      <ScrollView
-        keyboardShouldPersistTaps="handled"
-        nestedScrollEnabled
-        style={{ flexShrink: 1 }}
-        contentContainerClassName="gap-3 px-4 pt-2 pb-3"
+    <View className="px-4 pb-2">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={summary}
+        onPress={() => setSheetOpen(true)}
+        className="flex-row items-center gap-2.5 rounded-2xl border border-warning-border bg-grouped-card px-3.5 py-2.5 active:opacity-75"
       >
-        {pending.length === 0 ? null : (
-          <View className="flex-row items-center justify-between px-1">
-            <Text className="font-t3-bold text-sm text-foreground">{"Waiting on you"}</Text>
-            <Text className="text-xs text-foreground-muted">{pending.length}</Text>
-          </View>
-        )}
-        {pending.map((decision) => (
-          <BotDecisionCard
-            key={decision.id}
-            decision={decision}
-            botName={context.bot.name}
-            protectedDomains={queue.protectedDomains}
-            busy={queue.busyDecisionId === decision.id}
-            onResolve={(resolution, note) => queue.resolveDecision(decision, resolution, note)}
-          />
-        ))}
-        {queue.error === null ? null : (
-          <Text accessibilityRole="alert" className="px-1 text-sm text-danger-foreground">
-            {queue.error}
-          </Text>
-        )}
-      </ScrollView>
-    </Animated.View>
+        <View className="size-2 shrink-0 rounded-full bg-warning-foreground" />
+        <Text className="min-w-0 flex-1 font-t3-medium text-xs text-foreground" numberOfLines={1}>
+          {summary}
+        </Text>
+        <Text className="shrink-0 font-t3-medium text-xs text-warning-foreground">{"Review"}</Text>
+        <SymbolView
+          name="chevron.right"
+          size={11}
+          tintColorClassName="accent-warning-foreground"
+          type="monochrome"
+        />
+      </Pressable>
+      {sheetOpen ? (
+        <Sheet
+          title={pending.length > 1 ? `Approvals (${pending.length})` : "Approval"}
+          onClose={() => setSheetOpen(false)}
+          dismissDisabled={queue.busyDecisionId !== null}
+        >
+          <ScrollView
+            className="flex-1 bg-sheet-solid"
+            contentContainerClassName="gap-3 p-4"
+            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 20) + 12 }}
+            keyboardShouldPersistTaps="handled"
+          >
+            {pending.map((decision) => (
+              <BotDecisionCard
+                key={decision.id}
+                decision={decision}
+                botName={context.bot.name}
+                protectedDomains={queue.protectedDomains}
+                busy={queue.busyDecisionId === decision.id}
+                onResolve={(resolution, note) => queue.resolveDecision(decision, resolution, note)}
+              />
+            ))}
+            {queue.error === null ? null : (
+              <Text accessibilityRole="alert" className="px-1 text-sm text-danger-foreground">
+                {queue.error}
+              </Text>
+            )}
+          </ScrollView>
+        </Sheet>
+      ) : null}
+    </View>
   );
 }
 
@@ -132,11 +152,7 @@ export function BotFeedPlaceholder(props: {
   };
 }) {
   const context = useBotThread(props.environmentId, props.threadId);
-  const nowMs = useNowMinuteMs();
-  const queue = useBotDecisionQueue(props.environmentId, context?.bot.id ?? null);
   if (context === null) return null;
-  // The decision cards own the empty feed's bottom edge, so the invitation would only collide.
-  if (selectPendingBotDecisions(queue.decisions, nowMs).length > 0) return null;
   const { insets } = props;
   const sessionIndex = context.mainSessions.findIndex(
     (session) => session.id === context.session.id,

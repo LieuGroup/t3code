@@ -137,9 +137,16 @@ function EnvironmentBots(props: {
 export function BotsListSection(props: {
   readonly searchQuery: string;
   readonly selectedThreadKey: string | null;
+  readonly selectedEnvironmentId?: EnvironmentId | null;
   readonly pane?: "screen" | "sidebar";
 }) {
   const { environments } = useEnvironments();
+  const visibleEnvironments =
+    props.selectedEnvironmentId != null
+      ? environments.filter(
+          (environment) => environment.environmentId === props.selectedEnvironmentId,
+        )
+      : environments;
   const [collapsed, setCollapsed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [busyBotId, setBusyBotId] = useState<string | null>(null);
@@ -176,7 +183,7 @@ export function BotsListSection(props: {
     setBusyBotId(null);
     setError(failure);
   };
-  if (environments.length === 0) return null;
+  if (visibleEnvironments.length === 0) return null;
   const pane = props.pane ?? "screen";
   const tones = paneTones(pane);
   const canCreate = targets.length > 0;
@@ -229,11 +236,11 @@ export function BotsListSection(props: {
               />
             </View>
           )}
-          {environments.map((environment) => (
+          {visibleEnvironments.map((environment) => (
             <EnvironmentBots
               key={environment.environmentId}
               environmentId={environment.environmentId}
-              label={environments.length > 1 ? environment.label : null}
+              label={visibleEnvironments.length > 1 ? environment.label : null}
               query={props.searchQuery}
               selectedBotId={selectedBotId}
               busyBotId={busyBotId}

@@ -372,7 +372,7 @@ const make = Effect.gen(function* () {
     if (row === undefined) {
       return {
         botId: input.botId,
-        level: "co-build",
+        level: "autopilot",
         autoAllowedClasses: [],
         protectedDomains: [...DEFAULT_BOT_PROTECTED_DOMAINS],
         maxRunsPerDay: DEFAULT_MAX_RUNS_PER_DAY,

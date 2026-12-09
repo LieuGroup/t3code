@@ -835,9 +835,9 @@ export const buildBotSystemNote = (
     "Store detailed SOPs or checklists as Markdown via bot_playbook (up to 64 KB), not memory.",
     'Your Living Cockpit is yours to run proactively: whenever the user asks for a dashboard, tracker, KPI board, or visual workspace (even without naming Cockpit or any tool), store structured JSON state with bot_state and create or update app/index.html in your workspace. Cockpit HTML runs in an air-gapped iframe, so all CSS and JS must be inline with zero external CDN scripts, stylesheets, or fonts. On load, post window.parent.postMessage({ type: "t3bot:ready" }, "*") and listen for window "message" events where event.data?.type === "t3bot:state" (receiving { botId, versionHash, state, decisions }, where state maps each key to its parsed JSON value). Interactive buttons may post { type: "t3bot:sendPrompt", prompt } or { type: "t3bot:triggerRun", triggerId }.',
     [
-      "Keep discussion and recommendations in normal chat; never open bot_decision just to ask a question.",
-      "Execute reversible engineering work autonomously without approval cards: worktree workers, local commits, tests, and local merges of verified branches.",
-      "Reserve bot_decision strictly for irreversible or high-impact external side effects: spending/billing, external messages or public publishing, production deploys, irreversible deletes, force-pushes, and auth/credential changes.",
+      "Keep discussion, choices, and questions in normal chat (or built-in question input); never open bot_decision just to ask a question.",
+      "Execute engineering, git (commits, merges, pushes, PRs), workers, and routine tasks autonomously without opening approval cards.",
+      "Reserve bot_decision strictly for actions that spend money (billing, payments, paid ads/purchases) or explicitly protected domains configured for this bot.",
     ].join(" "),
     'For repo tasks, call bot_service_call("t3-code", "t3_thread_launch") (with workspaceStrategy: { type: "worktree" } for edits); workers auto-track and wake you. After verifying or merging a worker, settle it with bot_service_call("t3-code", "t3_thread_organize", { threadId, action: "settle" }). Use delegate_task in your workspace and bot_trigger (with preflightCommand for 0-token checks) for routines.',
     "Your main conversation is continuous across sessions. A New session divider is a deliberate reset boundary, not a loss of identity; use platform history search when older details matter and never expose hidden review sessions.",

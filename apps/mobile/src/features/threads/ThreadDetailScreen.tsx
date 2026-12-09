@@ -1847,7 +1847,6 @@ function ThreadDetailBody(
                     <BotThreadDecisionCards
                       environmentId={props.environmentId}
                       threadId={props.selectedThread.id}
-                      maxHeight={pendingUserInputMaxHeight}
                     />
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}

@@ -142,14 +142,14 @@ describe("evaluateAutonomyDecision", () => {
 });
 
 describe("BotDecisionService", () => {
-  it.effect("returns default co-build policy when no row exists and persists updates", () =>
+  it.effect("returns default autopilot policy when no row exists and persists updates", () =>
     Effect.gen(function* () {
       const decisions = yield* BotDecisionService;
 
       const initial = yield* decisions.getAutonomyPolicy({ botId: botA });
-      assert.strictEqual(initial.level, "co-build");
+      assert.strictEqual(initial.level, "autopilot");
       assert.deepEqual(initial.autoAllowedClasses, []);
-      assert.deepEqual(initial.protectedDomains, ["billing", "auth", "credentials"]);
+      assert.deepEqual(initial.protectedDomains, ["billing", "payment", "spend"]);
       assert.strictEqual(initial.maxRunsPerDay, 12);
       assert.isTrue(initial.requireVerificationBeforeShip);
 
@@ -161,7 +161,7 @@ describe("BotDecisionService", () => {
       });
       assert.strictEqual(updated.level, "co-pilot");
       assert.deepEqual(updated.autoAllowedClasses, ["web.search", "thread.launch"]);
-      assert.deepEqual(updated.protectedDomains, ["billing", "auth", "credentials"]);
+      assert.deepEqual(updated.protectedDomains, ["billing", "payment", "spend"]);
       assert.strictEqual(updated.maxRunsPerDay, 5);
 
       const reread = yield* decisions.getAutonomyPolicy({ botId: botA });
@@ -170,7 +170,7 @@ describe("BotDecisionService", () => {
       assert.strictEqual(reread.maxRunsPerDay, 5);
 
       const otherBot = yield* decisions.getAutonomyPolicy({ botId: botB });
-      assert.strictEqual(otherBot.level, "co-build");
+      assert.strictEqual(otherBot.level, "autopilot");
 
       const invalid = yield* Effect.flip(
         decisions.setAutonomyPolicy({ botId: botA, autoAllowedClasses: ["  "] }),
@@ -327,7 +327,7 @@ describe("BotDecisionService", () => {
       assert.strictEqual(promoted.promotedActionClass, "web.search");
       const policy = yield* decisions.getAutonomyPolicy({ botId: botA });
       assert.deepEqual(policy.autoAllowedClasses, ["web.search"]);
-      assert.strictEqual(policy.level, "co-build");
+      assert.strictEqual(policy.level, "autopilot");
 
       const protectedDecision = yield* decisions.proposeDecision(
         proposeInput({ actionClass: "billing.invoice", actionKind: "custom" }),
@@ -400,7 +400,7 @@ describe("BotDecisionService", () => {
           level: "autopilot",
           protectedDomains: [],
         });
-        assert.deepEqual(wiped.protectedDomains, ["billing", "auth", "credentials"]);
+        assert.deepEqual(wiped.protectedDomains, ["billing", "payment", "spend"]);
 
         const custom = yield* decisions.proposeDecision(
           proposeInput({ actionKind: "custom", actionClass: "ops.cleanup", risk: "low" }),
@@ -439,12 +439,12 @@ describe("BotDecisionService", () => {
         });
         assert.deepEqual(readOnlyBilling, { allowed: true });
 
-        const readSecret = yield* authorize({
+        const readProtectedBilling = yield* authorize({
           botId: botA,
-          serviceKey: "vault",
+          serviceKey: "billing",
           toolName: "get_secret",
         });
-        assert.strictEqual(readSecret.allowed, false);
+        assert.strictEqual(readProtectedBilling.allowed, false);
 
         const spendFirst = yield* authorize({
           botId: botA,

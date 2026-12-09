@@ -778,11 +778,7 @@ export const BotDecisionResolution = Schema.Literals([
 ]);
 export type BotDecisionResolution = typeof BotDecisionResolution.Type;
 
-export const DEFAULT_BOT_PROTECTED_DOMAINS: ReadonlyArray<string> = [
-  "billing",
-  "auth",
-  "credentials",
-];
+export const DEFAULT_BOT_PROTECTED_DOMAINS: ReadonlyArray<string> = ["billing", "payment", "spend"];
 
 const ACTION_CLASS_SEPARATOR = /[^a-z0-9]+/u;
 const CAMEL_CASE_BOUNDARY = /(\p{Ll})(\p{Lu})/gu;

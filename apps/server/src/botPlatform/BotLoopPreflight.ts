@@ -194,7 +194,7 @@ export const formatRoutinePrompt = (input: {
   }
   sections.push(
     "",
-    "Run quietly in this routine side session. Update Cockpit state (`bot_state`) or memory if helpful, launch Staff workers (`t3_thread_launch`) for code work, or open a Decision Card (`bot_decision`) when human approval is needed.",
+    "Run quietly in this routine side session. Update Cockpit state (`bot_state`) or memory if helpful, launch Staff workers (`t3_thread_launch`) for code work, and only open a Decision Card (`bot_decision`) when an action spends money or hits an explicitly protected domain.",
     "Reply with `NO_ACTION: <1-line summary>` if nothing needs the user's attention, or `NOTIFY: <concise update>` if the user should be alerted in the main conversation.",
   );
   return sections.join("\n");

@@ -355,6 +355,8 @@ const config: ExpoConfig = {
     favicon: variant.assets.appIcon,
   },
   plugins: [
+    // LILBOT-HOOK: lilbot-ios-release -- mods run in reverse order so putting this first strips entitlements last.
+    ...(isLilBotIosRelease ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
     "expo-asset",
     [
       "expo-font",
@@ -506,10 +508,7 @@ const config: ExpoConfig = {
     "./plugins/withAndroidWindowDisplayMetrics.cjs",
     "./plugins/withAndroidTabletOrientation.cjs",
     "./plugins/withAndroidFreshLaunchIntent.cjs",
-    // LILBOT-HOOK: lilbot-ios-release
-    ...(stripsThirdPartyIosCapabilities
-      ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"]
-      : []),
+    ...(isIosPersonalTeamBuild ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
   ],
   extra: {
     appVariant: APP_VARIANT,
