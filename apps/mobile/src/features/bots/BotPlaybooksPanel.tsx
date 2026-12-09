@@ -265,7 +265,11 @@ function PlaybookSheet(props: {
           >
             {`playbooks/${props.slug}.md`}
           </Text>
-          {playbook === null ? null : <RelativeTime timestamp={playbook.updatedAt} />}
+          {playbook === null ? null : (
+            <Text className="text-xs text-foreground-muted">
+              <RelativeTime timestamp={playbook.updatedAt} />
+            </Text>
+          )}
         </View>
         {read.error === null ? null : (
           <Text accessibilityRole="alert" className="px-1 text-sm text-danger-foreground">
@@ -425,7 +429,9 @@ export function BotPlaybooksPanel(props: {
                   {playbook.slug}
                 </Text>
                 <Text className="text-xs text-foreground-muted">{"·"}</Text>
-                <RelativeTime timestamp={playbook.updatedAt} />
+                <Text className="text-xs text-foreground-muted">
+                  <RelativeTime timestamp={playbook.updatedAt} />
+                </Text>
               </View>
             </Pressable>
           ))}

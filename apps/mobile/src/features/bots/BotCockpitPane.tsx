@@ -149,7 +149,9 @@ function WorkspaceApp(props: {
         {updatedAt === null ? null : (
           <View className="flex-row items-center gap-1">
             <Text className="text-xs text-foreground-muted">{"Updated"}</Text>
-            <RelativeTime timestamp={updatedAt} />
+            <Text className="text-xs text-foreground-muted">
+              <RelativeTime timestamp={updatedAt} />
+            </Text>
           </View>
         )}
         <Button
@@ -270,22 +272,28 @@ export function BotCockpitPane(props: {
           {hasApp && snapshot?.updatedAt != null ? (
             <>
               <Text className="text-xs text-foreground-muted">{"·"}</Text>
-              <RelativeTime timestamp={snapshot.updatedAt} />
+              <Text className="text-xs text-foreground-muted">
+                <RelativeTime timestamp={snapshot.updatedAt} />
+              </Text>
             </>
           ) : null}
         </View>
         <View className="shrink-0 flex-row items-center gap-2">
           {hasApp ? (
-            <SegmentedControl
-              role="tab"
-              size="compact"
-              options={[
-                { value: "cockpit", label: "Cockpit" },
-                { value: "state", label: "State" },
-              ]}
-              selected={activeView}
-              onSelect={setView}
-            />
+            // Yoga gives the native segmented control no intrinsic width on iOS, so the wrapper
+            // states one and the control always lays out.
+            <View style={{ width: 148 }}>
+              <SegmentedControl
+                role="tab"
+                size="compact"
+                options={[
+                  { value: "cockpit", label: "Cockpit" },
+                  { value: "state", label: "State" },
+                ]}
+                selected={activeView}
+                onSelect={setView}
+              />
+            </View>
           ) : null}
           <IconButton
             icon="arrow.clockwise"
