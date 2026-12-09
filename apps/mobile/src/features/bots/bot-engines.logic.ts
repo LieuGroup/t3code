@@ -17,6 +17,16 @@ const BOT_ENGINE_BY_DRIVER: Readonly<Record<string, BotModelEngine>> = {
 /** The cheapest Claude model, which the server also falls back to for a bot without one. */
 export const BOT_DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5";
 
+/**
+ * The engine a bot runs on when nobody picked one. The server routes local work to Pi DeepSeek, so
+ * the phone must name the same default instead of promising Claude.
+ */
+export const BOT_DEFAULT_MODEL_SELECTION: ModelSelection = {
+  instanceId: ProviderInstanceId.make("pi"),
+  model: "hpc-deepseek/deepseek-v4.1-flash",
+};
+export const BOT_DEFAULT_MODEL_LABEL = "Pi DeepSeek";
+
 export interface BotModelOption {
   readonly key: string;
   readonly engine: BotModelEngine;
@@ -39,6 +49,12 @@ function option(
 
 // Shown until the environment's config lists its own models.
 const FALLBACK_MODEL_OPTIONS: ReadonlyArray<BotModelOption> = [
+  option(
+    "pi",
+    BOT_DEFAULT_MODEL_SELECTION.instanceId,
+    BOT_DEFAULT_MODEL_SELECTION.model,
+    BOT_DEFAULT_MODEL_LABEL,
+  ),
   option("claude", "claudeAgent", BOT_DEFAULT_CLAUDE_MODEL, "Claude Haiku 5.5"),
   option("claude", "claudeAgent", "claude-sonnet-5-5", "Claude Sonnet 5.5"),
   option("claude", "claudeAgent", "claude-opus-5-5", "Claude Opus 5.5"),
@@ -74,7 +90,7 @@ export function botModelOptions(
   return options.length > 0 ? options : FALLBACK_MODEL_OPTIONS;
 }
 
-/** The model an engine starts on: Claude's Haiku, else the engine's first model. */
+/** The model an engine starts on: Pi's DeepSeek, Claude's Haiku, else the engine's first model. */
 export function defaultBotModelOption(
   options: ReadonlyArray<BotModelOption>,
   engine: BotModelEngine,
@@ -83,7 +99,11 @@ export function defaultBotModelOption(
   return (
     (engine === "claude"
       ? forEngine.find((candidate) => candidate.selection.model.includes("haiku"))
-      : undefined) ?? forEngine[0]
+      : engine === "pi"
+        ? forEngine.find(
+            (candidate) => candidate.selection.model === BOT_DEFAULT_MODEL_SELECTION.model,
+          )
+        : undefined) ?? forEngine[0]
   );
 }
 

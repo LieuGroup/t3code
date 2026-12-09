@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   BOT_DEFAULT_CLAUDE_MODEL,
+  BOT_DEFAULT_MODEL_LABEL,
+  BOT_DEFAULT_MODEL_SELECTION,
   botModelLabel,
   botModelOptions,
   defaultBotModelOption,
@@ -54,13 +56,19 @@ describe("bot models", () => {
     expect(botModelOptions(disabled).map((option) => option.engine)).toEqual(["antigravity"]);
   });
 
-  it("falls back to Claude and Antigravity models before the config loads, never Codex", () => {
+  it("falls back to Pi, Claude and Antigravity models before the config loads, never Codex", () => {
     const fallback = botModelOptions(null);
     expect(new Set(fallback.map((option) => option.engine))).toEqual(
-      new Set(["claude", "antigravity"]),
+      new Set(["pi", "claude", "antigravity"]),
     );
     expect(fallback.some((option) => String(option.selection.instanceId) === "codex")).toBe(false);
     expect(botModelOptions([providers[0]!])).toEqual(fallback);
+  });
+
+  it("starts Pi bots on the DeepSeek default the server routes local work to", () => {
+    const piDefault = defaultBotModelOption(botModelOptions(null), "pi");
+    expect(piDefault?.selection.model).toBe(BOT_DEFAULT_MODEL_SELECTION.model);
+    expect(piDefault?.label).toBe(BOT_DEFAULT_MODEL_LABEL);
   });
 
   it("offers no Antigravity models when the environment only runs Claude", () => {

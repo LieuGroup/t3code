@@ -26,6 +26,7 @@ import { BotMemoryPanel } from "./BotMemoryPanel";
 import { BotServicesPanel } from "./BotServicesPanel";
 import { BotSessionsSection } from "./BotSessionsSection";
 import { BotTriggersSection } from "./BotTriggersSection";
+import { BotWorkersSection } from "./BotWorkersSection";
 import {
   useBotAutonomy,
   useBotCockpitSnapshot,
@@ -235,6 +236,21 @@ export function BotInspectorPane(props: {
                   onNewSession={() => afterSheet(props.onNewSession)}
                 />
               </PaneSection>
+              {autonomy.workers.length === 0 ? null : (
+                <BotWorkersSection
+                  workers={autonomy.workers}
+                  onOpenWorkerThread={(threadId) =>
+                    afterSheet(() =>
+                      navigation.dispatch(
+                        StackActions.push("Thread", {
+                          environmentId: context.environmentId,
+                          threadId,
+                        }),
+                      ),
+                    )
+                  }
+                />
+              )}
               <BotDeleteButton
                 environmentId={context.environmentId}
                 bot={context.bot}
