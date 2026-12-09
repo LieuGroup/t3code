@@ -1,14 +1,8 @@
 import {
   formatBotStateValue,
   parseBotStateEntries,
-  selectPendingBotDecisions,
 } from "@t3tools/client-runtime/state/bot-platform-cockpit";
-import type {
-  BotCockpitAppSnapshot,
-  BotDecision,
-  BotDecisionResolution,
-  BotProfile,
-} from "@t3tools/contracts";
+import type { BotCockpitAppSnapshot, BotDecision, BotProfile } from "@t3tools/contracts";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
@@ -23,7 +17,6 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { BotDecisionCard } from "./BotDecisionCard";
 import {
   buildCockpitStateMessage,
   COCKPIT_BRIDGE_MIN_ACTION_INTERVAL_MS,
@@ -74,34 +67,6 @@ true;`;
 /** JSON is a JS literal except for the two line separators older engines reject unescaped. */
 function scriptLiteral(json: string): string {
   return json.replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
-}
-
-function PendingDecisions(props: {
-  readonly botName: string;
-  readonly decisions: ReadonlyArray<BotDecision>;
-  readonly onResolveDecision: (
-    decision: BotDecision,
-    resolution: BotDecisionResolution,
-    note?: string,
-  ) => void;
-}) {
-  if (props.decisions.length === 0) return null;
-  return (
-    <View className="gap-3">
-      <View className="flex-row items-center justify-between px-1">
-        <Text className="font-t3-bold text-sm text-foreground">{"Waiting on you"}</Text>
-        <Text className="text-xs text-foreground-muted">{props.decisions.length}</Text>
-      </View>
-      {props.decisions.map((decision) => (
-        <BotDecisionCard
-          key={decision.id}
-          decision={decision}
-          botName={props.botName}
-          onResolve={(resolution, note) => props.onResolveDecision(decision, resolution, note)}
-        />
-      ))}
-    </View>
-  );
 }
 
 function StateCards(props: { readonly snapshot: BotCockpitAppSnapshot | null }) {
@@ -209,13 +174,7 @@ export function BotCockpitPane(props: {
   readonly bot: BotProfile;
   readonly snapshot: BotCockpitAppSnapshot | null;
   readonly decisions: ReadonlyArray<BotDecision>;
-  readonly nowMs: number;
   readonly refreshing?: boolean;
-  readonly onResolveDecision: (
-    decision: BotDecision,
-    resolution: BotDecisionResolution,
-    note?: string,
-  ) => void;
   readonly onRefresh: () => void;
   /** Omitted where the chat is already beside the pane, so no button offers to reach it. */
   readonly onSendPrompt?: (prompt?: string) => void;
@@ -232,7 +191,6 @@ export function BotCockpitPane(props: {
   const [timedOutKey, setTimedOutKey] = useState<string | null>(null);
 
   const snapshot = props.snapshot;
-  const pending = selectPendingBotDecisions(props.decisions, props.nowMs);
   const refreshing = props.refreshing === true;
   const hasApp = snapshot?.hasApp === true && (snapshot.entryHtml?.length ?? 0) > 0;
   const activeView: CockpitViewMode = hasApp ? view : "cockpit";
@@ -397,11 +355,6 @@ export function BotCockpitPane(props: {
             contentContainerClassName="gap-5 px-4 py-4"
             showsVerticalScrollIndicator={false}
           >
-            <PendingDecisions
-              botName={props.bot.name}
-              decisions={pending}
-              onResolveDecision={props.onResolveDecision}
-            />
             <StateCards snapshot={snapshot} />
             <WorkspaceApp snapshot={snapshot} refreshing={refreshing} onRefresh={props.onRefresh} />
           </ScrollView>
@@ -445,11 +398,6 @@ export function BotCockpitPane(props: {
               />
             </View>
           </View>
-          <PendingDecisions
-            botName={props.bot.name}
-            decisions={pending}
-            onResolveDecision={props.onResolveDecision}
-          />
           <StateCards snapshot={snapshot} />
         </ScrollView>
       )}

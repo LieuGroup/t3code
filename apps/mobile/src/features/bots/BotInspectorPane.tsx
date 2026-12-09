@@ -23,6 +23,7 @@ import { BotDecisionCard } from "./BotDecisionCard";
 import { BotDeleteButton } from "./BotDeleteButton";
 import { BotIdentitySection } from "./BotIdentitySection";
 import { BotMemoryPanel } from "./BotMemoryPanel";
+import { BotPlaybooksSection } from "./BotPlaybooksSection";
 import { BotServicesPanel } from "./BotServicesPanel";
 import { BotSessionsSection } from "./BotSessionsSection";
 import { BotTriggersSection } from "./BotTriggersSection";
@@ -108,9 +109,7 @@ export function BotInspectorPane(props: {
               bot={context.bot}
               snapshot={cockpit.snapshot}
               decisions={decisions.decisions}
-              nowMs={nowMs}
               refreshing={cockpit.loading}
-              onResolveDecision={decisions.resolveDecision}
               onRefresh={cockpit.refresh}
               {...(closeToChat === undefined ? {} : { onSendPrompt: closeToChat })}
             />
@@ -227,6 +226,9 @@ export function BotInspectorPane(props: {
                   bot={context.bot}
                   threadId={context.session.threadId}
                 />
+              </PaneSection>
+              <PaneSection title={"Playbooks"}>
+                <BotPlaybooksSection environmentId={context.environmentId} bot={context.bot} />
               </PaneSection>
               <PaneSection title={"Sessions"}>
                 <BotSessionsSection

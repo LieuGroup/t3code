@@ -13,6 +13,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { BOT_ENGINE_OPTIONS } from "./bot-engines";
 import {
+  BOT_DEFAULT_MODEL_LABEL,
   botModelKey,
   botModelLabel,
   botModelOptions,
@@ -20,7 +21,7 @@ import {
 } from "./bot-engines.logic";
 import { botCommandError } from "./use-bot-platform";
 
-const DEFAULT_MODEL_LABEL = "Default (Claude Haiku)";
+const DEFAULT_MODEL_LABEL = `Default (${BOT_DEFAULT_MODEL_LABEL})`;
 
 /** Every engine's models, one card per engine, with the server default on top. */
 function BotModelSheet(props: {
@@ -66,7 +67,7 @@ function BotModelSheet(props: {
         <SettingsSection>
           <ListChoiceRow
             label={DEFAULT_MODEL_LABEL}
-            description={"The server picks the bot's model."}
+            description={`The server picks the bot's model (${BOT_DEFAULT_MODEL_LABEL}).`}
             selected={currentKey === null}
             disabled={busy}
             onPress={() => choose(null)}
