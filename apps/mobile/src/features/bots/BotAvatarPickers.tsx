@@ -59,7 +59,7 @@ export function BotColorPicker(props: {
             }`}
           >
             <View
-              className="size-7 rounded-full"
+              className="size-7 rounded-full border border-border-subtle"
               style={{ backgroundColor: BOT_AVATAR_COLOR_HEX[swatch.color] }}
             />
           </Pressable>

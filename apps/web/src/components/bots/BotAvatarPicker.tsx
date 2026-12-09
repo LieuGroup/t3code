@@ -5,29 +5,36 @@ import {
 } from "@t3tools/contracts";
 
 import { cn } from "~/lib/utils";
-import { BOT_AVATAR_COLOR_HEX, BotAvatar } from "./BotAvatar";
+import { BOT_AVATAR_PALETTE, BotAvatar } from "./BotAvatar";
 
 const SHAPE_LABELS: Readonly<Record<BotAvatarShape, string>> = {
-  circle: "Pebble",
-  squircle: "Buddy with ears",
-  square: "Cushion",
-  hexagon: "Bean",
-  diamond: "Pillow",
-  bell: "Bell",
+  circle: "Happy Pup",
+  squircle: "Visor Boss",
+  square: "Studio Builder",
+  hexagon: "Astro Scout",
+  diamond: "Beanie Maker",
+  bell: "Zen Hoodie",
 };
 
 const CURATED_COLORS: ReadonlyArray<readonly [BotAvatarColor, string]> = [
-  ["gray", "Gray"],
+  ["blue", "Blue"],
+  ["indigo", "Indigo"],
+  ["violet", "Violet"],
+  ["purple", "Purple"],
+  ["fuchsia", "Fuchsia"],
+  ["pink", "Pink"],
+  ["rose", "Rose"],
   ["red", "Red"],
   ["orange", "Orange"],
   ["amber", "Amber"],
+  ["yellow", "Yellow"],
   ["lime", "Lime"],
+  ["green", "Green"],
   ["emerald", "Emerald"],
   ["teal", "Teal"],
-  ["sky", "Sky blue"],
-  ["blue", "Blue"],
-  ["violet", "Violet"],
-  ["pink", "Pink"],
+  ["cyan", "Cyan"],
+  ["sky", "Sky"],
+  ["gray", "Gray"],
   ["white", "White"],
   ["black", "Black"],
 ];
@@ -60,21 +67,28 @@ export function BotAvatarPicker({
         ))}
       </div>
       <div role="radiogroup" aria-label={"Color"} className="flex flex-wrap gap-1.5">
-        {CURATED_COLORS.map(([color, label]) => (
-          <button
-            key={color}
-            type="button"
-            role="radio"
-            aria-checked={value.coverColor === color}
-            aria-label={label}
-            className={cn(SWATCH_BUTTON, "size-7 rounded-full")}
-            onClick={() => onChange({ ...value, coverColor: color })}
-          >
-            <svg viewBox="0 0 20 20" aria-hidden className="size-5">
-              <circle cx={10} cy={10} r={9} fill={BOT_AVATAR_COLOR_HEX[color]} />
-            </svg>
-          </button>
-        ))}
+        {CURATED_COLORS.map(([color, label]) => {
+          const palette = BOT_AVATAR_PALETTE[color];
+          return (
+            <button
+              key={color}
+              type="button"
+              role="radio"
+              aria-checked={value.coverColor === color}
+              aria-label={label}
+              className={cn(SWATCH_BUTTON, "size-7 rounded-full")}
+              onClick={() => onChange({ ...value, coverColor: color })}
+            >
+              <span
+                aria-hidden="true"
+                className="size-5 rounded-full ring-1 ring-black/15"
+                style={{
+                  background: `linear-gradient(135deg, ${palette.hi}, ${palette.lo})`,
+                }}
+              />
+            </button>
+          );
+        })}
       </div>
     </div>
   );

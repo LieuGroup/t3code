@@ -38,13 +38,16 @@ function PinnedBotTile({
   bot,
   active,
   pendingCount,
+  activeWorkerCount,
   onOpen,
 }: {
   readonly bot: BotProfile;
   readonly active: boolean;
   readonly pendingCount: number;
+  readonly activeWorkerCount: number;
   readonly onOpen: () => void;
 }) {
+  const mood = pendingCount > 0 ? "waiting" : activeWorkerCount > 0 ? "working" : "idle";
   return (
     <button
       type="button"
@@ -52,7 +55,7 @@ function PinnedBotTile({
       onClick={onOpen}
       className="relative flex min-w-0 cursor-pointer flex-col items-center gap-1 rounded-lg border border-sidebar-border/60 bg-sidebar-control-surface px-1 pt-2 pb-1.5 outline-none transition-colors hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[active=true]:bg-sidebar-row-selected"
     >
-      <BotAvatar avatar={bot.avatar} size="lg" primary={bot.isPrimary} />
+      <BotAvatar avatar={bot.avatar} size="lg" primary={bot.isPrimary} mood={mood} />
       <span className="w-full truncate text-center text-2xs font-medium text-sidebar-foreground">
         {bot.name}
       </span>
@@ -94,10 +97,11 @@ function BotRow({
         ? "1 worker running"
         : `${activeWorkerCount} workers running`
       : bot.description;
+  const mood = pendingCount > 0 ? "waiting" : activeWorkerCount > 0 ? "working" : "idle";
   return (
     <SidebarMenuItem>
       <SidebarMenuButton size="lg" isActive={active} onClick={onOpen}>
-        <BotAvatar avatar={bot.avatar} size="md" primary={bot.isPrimary} />
+        <BotAvatar avatar={bot.avatar} size="md" primary={bot.isPrimary} mood={mood} />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-sidebar-foreground">{bot.name}</span>
           {subtitle.length > 0 ? (
@@ -204,6 +208,7 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
                     bot={bot}
                     active={bot.id === activeBotId}
                     pendingCount={pendingCountByBotId.get(bot.id) ?? 0}
+                    activeWorkerCount={activeWorkerCountByBotId.get(bot.id) ?? 0}
                     onOpen={() => open(bot)}
                   />
                 ))}

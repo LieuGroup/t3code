@@ -1,0 +1,73 @@
+/* Transform-only keyframes; only active on working/waiting bots so idle lists stay GPU-quiet. */
+@keyframes lilbot-halo-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes lilbot-pup-work {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-2.5deg) scale(1.03);
+  }
+  25% {
+    transform: translateY(-2.5px) rotate(1.5deg) scale(1.06);
+  }
+  50% {
+    transform: translateY(0) rotate(2.5deg) scale(1.03);
+  }
+  75% {
+    transform: translateY(-2px) rotate(-1.5deg) scale(1.055);
+  }
+}
+
+@keyframes lilbot-pup-wait {
+  0%,
+  100% {
+    transform: rotate(-4deg) scale(1.03);
+  }
+  50% {
+    transform: rotate(4deg) scale(1.055);
+  }
+}
+
+[data-slot="bot-avatar"] {
+  transition: transform 180ms cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+[data-slot="bot-avatar"]:hover {
+  transform: scale(1.06);
+}
+
+[data-slot="bot-avatar"]:active {
+  transform: scale(0.95);
+}
+
+[data-slot="bot-avatar"][data-mood="working"] [data-slot="bot-avatar-halo"] {
+  opacity: 0.92;
+  animation: lilbot-halo-spin 2.6s linear infinite;
+}
+
+[data-slot="bot-avatar"][data-mood="working"] [data-slot="bot-avatar-sprite"] {
+  transform-origin: 50% 62%;
+  animation: lilbot-pup-work 1.8s ease-in-out infinite;
+}
+
+[data-slot="bot-avatar"][data-mood="waiting"] [data-slot="bot-avatar-halo"] {
+  opacity: 0.9;
+  animation: lilbot-halo-spin 2.2s linear infinite;
+}
+
+[data-slot="bot-avatar"][data-mood="waiting"] [data-slot="bot-avatar-sprite"] {
+  transform-origin: 50% 62%;
+  animation: lilbot-pup-wait 2.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="bot-avatar"],
+  [data-slot="bot-avatar"] [data-slot="bot-avatar-halo"],
+  [data-slot="bot-avatar"] [data-slot="bot-avatar-sprite"] {
+    animation: none !important;
+    transition: none !important;
+  }
+}

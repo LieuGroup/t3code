@@ -101,6 +101,7 @@ function EnvironmentBots(props: {
         selectedBotId={props.selectedBotId}
         pane={props.pane}
         pendingCounts={pendingCounts}
+        activeWorkerCounts={activeWorkerCounts}
         onOpen={open}
       />
       {groups.map((group) => (

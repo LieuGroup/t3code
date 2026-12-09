@@ -50,9 +50,12 @@ function BotTile(props: {
   readonly selected: boolean;
   readonly pane: "screen" | "sidebar";
   readonly pendingCount: number;
+  readonly activeWorkerCount: number;
   readonly onPress: () => void;
 }) {
   const label = botAccessibilityLabel(props.bot, props.pendingCount, null);
+  const mood =
+    props.pendingCount > 0 ? "waiting" : props.activeWorkerCount > 0 ? "working" : "idle";
   return (
     <Pressable
       accessibilityRole="button"
@@ -65,7 +68,7 @@ function BotTile(props: {
       }`}
     >
       <View>
-        <BotAvatar avatar={props.bot.avatar} size={48} primary={props.bot.isPrimary} />
+        <BotAvatar avatar={props.bot.avatar} size={48} primary={props.bot.isPrimary} mood={mood} />
         {props.pendingCount > 0 ? (
           <View className="absolute -left-1 -top-1">
             <PendingBadge count={props.pendingCount} />
@@ -98,6 +101,7 @@ export function BotPinnedRow(props: {
   readonly selectedBotId?: string | null;
   readonly pane?: "screen" | "sidebar";
   readonly pendingCounts: ReadonlyMap<string, number>;
+  readonly activeWorkerCounts?: ReadonlyMap<string, number>;
   readonly onOpen: (bot: BotProfile) => void;
 }) {
   if (props.bots.length === 0) return null;
@@ -115,6 +119,7 @@ export function BotPinnedRow(props: {
           selected={props.selectedBotId === bot.id}
           pane={props.pane ?? "screen"}
           pendingCount={props.pendingCounts.get(bot.id) ?? 0}
+          activeWorkerCount={props.activeWorkerCounts?.get(bot.id) ?? 0}
           onPress={() => props.onOpen(bot)}
         />
       ))}
@@ -137,6 +142,8 @@ export function BotRow(props: {
   const label = botAccessibilityLabel(props.bot, props.pendingCount, subtitle || null);
   const selected = props.selected === true;
   const sidebarPane = props.pane === "sidebar";
+  const mood =
+    props.pendingCount > 0 ? "waiting" : props.activeWorkerCount > 0 ? "working" : "idle";
   return (
     <Pressable
       accessibilityRole="button"
@@ -150,7 +157,7 @@ export function BotRow(props: {
         props.separated && !sidebarPane ? "border-t border-border-subtle" : ""
       }`}
     >
-      <BotAvatar avatar={props.bot.avatar} size={40} primary={props.bot.isPrimary} />
+      <BotAvatar avatar={props.bot.avatar} size={40} primary={props.bot.isPrimary} mood={mood} />
       <View className="min-w-0 flex-1 gap-0.5">
         <Text
           className={`font-t3-medium text-base ${

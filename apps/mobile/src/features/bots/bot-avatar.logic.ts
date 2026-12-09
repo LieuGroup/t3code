@@ -134,28 +134,56 @@ export function starPath(center: Point, outer: number, inner = outer * 0.45): st
   return `${vertices.map((vertex, index) => `${index === 0 ? "M" : "L"}${point(vertex)}`).join(" ")} Z`;
 }
 
-/** Matte tones that hold up on the dark screen surface. */
+export interface BotColorPalette {
+  readonly hi: string;
+  readonly mid: string;
+  readonly lo: string;
+}
+
+export const BOT_AVATAR_PALETTE: Readonly<Record<BotAvatarColor, BotColorPalette>> = {
+  gray: { hi: "#A1A1AA", mid: "#71717A", lo: "#3F3F46" },
+  red: { hi: "#F87171", mid: "#EF4444", lo: "#991B1B" },
+  orange: { hi: "#FB923C", mid: "#F97316", lo: "#9A3412" },
+  amber: { hi: "#FBBF24", mid: "#F59E0B", lo: "#92400E" },
+  yellow: { hi: "#FDE047", mid: "#EAB308", lo: "#854D0E" },
+  lime: { hi: "#A3E635", mid: "#84CC16", lo: "#3F6212" },
+  green: { hi: "#4ADE80", mid: "#22C55E", lo: "#166534" },
+  emerald: { hi: "#34D399", mid: "#10B981", lo: "#065F46" },
+  teal: { hi: "#2DD4BF", mid: "#14B8A6", lo: "#115E59" },
+  cyan: { hi: "#22D3EE", mid: "#06B6D4", lo: "#155E75" },
+  sky: { hi: "#38BDF8", mid: "#0EA5E9", lo: "#075985" },
+  blue: { hi: "#60A5FA", mid: "#3B82F6", lo: "#1D4ED8" },
+  indigo: { hi: "#818CF8", mid: "#6366F1", lo: "#3730A3" },
+  violet: { hi: "#A78BFA", mid: "#8B5CF6", lo: "#5B21B6" },
+  purple: { hi: "#C084FC", mid: "#A855F7", lo: "#6B21A8" },
+  fuchsia: { hi: "#E879F9", mid: "#D946EF", lo: "#86198F" },
+  pink: { hi: "#F472B6", mid: "#EC4899", lo: "#9D174D" },
+  rose: { hi: "#FB7185", mid: "#F43F5E", lo: "#9F1239" },
+  white: { hi: "#FFFFFF", mid: "#E4E4E7", lo: "#A1A1AA" },
+  black: { hi: "#52525B", mid: "#27272A", lo: "#09090B" },
+};
+
 export const BOT_AVATAR_COLOR_HEX: Readonly<Record<BotAvatarColor, string>> = {
-  gray: "#8E8E98",
-  red: "#E2716A",
-  orange: "#EB9156",
-  amber: "#E6AD4E",
-  yellow: "#E3C95C",
-  lime: "#A8C95C",
-  green: "#6DBE7B",
-  emerald: "#4FBC98",
-  teal: "#4CB2AE",
-  cyan: "#56B6CF",
-  sky: "#64A8E2",
-  blue: "#6F91E8",
-  indigo: "#8383E2",
-  violet: "#9B7EE4",
-  purple: "#B07ADC",
-  fuchsia: "#CF77CC",
-  pink: "#E27BAC",
-  rose: "#E2708A",
-  white: "#ECE9E2",
-  black: "#2A2A31",
+  gray: BOT_AVATAR_PALETTE.gray.mid,
+  red: BOT_AVATAR_PALETTE.red.mid,
+  orange: BOT_AVATAR_PALETTE.orange.mid,
+  amber: BOT_AVATAR_PALETTE.amber.mid,
+  yellow: BOT_AVATAR_PALETTE.yellow.mid,
+  lime: BOT_AVATAR_PALETTE.lime.mid,
+  green: BOT_AVATAR_PALETTE.green.mid,
+  emerald: BOT_AVATAR_PALETTE.emerald.mid,
+  teal: BOT_AVATAR_PALETTE.teal.mid,
+  cyan: BOT_AVATAR_PALETTE.cyan.mid,
+  sky: BOT_AVATAR_PALETTE.sky.mid,
+  blue: BOT_AVATAR_PALETTE.blue.mid,
+  indigo: BOT_AVATAR_PALETTE.indigo.mid,
+  violet: BOT_AVATAR_PALETTE.violet.mid,
+  purple: BOT_AVATAR_PALETTE.purple.mid,
+  fuchsia: BOT_AVATAR_PALETTE.fuchsia.mid,
+  pink: BOT_AVATAR_PALETTE.pink.mid,
+  rose: BOT_AVATAR_PALETTE.rose.mid,
+  white: BOT_AVATAR_PALETTE.white.mid,
+  black: BOT_AVATAR_PALETTE.black.mid,
 };
 
 const FACE_HEX: Readonly<Partial<Record<BotAvatarColor, string>>> = {
@@ -184,29 +212,37 @@ export const BOT_AVATAR_SHAPES: ReadonlyArray<{
   readonly shape: BotAvatarShape;
   readonly label: string;
 }> = [
-  { shape: "circle", label: "Pebble" },
-  { shape: "squircle", label: "Buddy" },
-  { shape: "square", label: "Cushion" },
-  { shape: "hexagon", label: "Bean" },
-  { shape: "diamond", label: "Pillow" },
-  { shape: "bell", label: "Bell" },
+  { shape: "circle", label: "Happy Pup" },
+  { shape: "squircle", label: "Visor Boss" },
+  { shape: "square", label: "Studio Builder" },
+  { shape: "hexagon", label: "Astro Scout" },
+  { shape: "diamond", label: "Beanie Maker" },
+  { shape: "bell", label: "Zen Hoodie" },
 ];
 
 export const BOT_AVATAR_SWATCHES: ReadonlyArray<{
   readonly color: BotAvatarColor;
   readonly label: string;
 }> = [
-  { color: "sky", label: "Sky" },
+  { color: "blue", label: "Blue" },
   { color: "indigo", label: "Indigo" },
   { color: "violet", label: "Violet" },
+  { color: "purple", label: "Purple" },
+  { color: "fuchsia", label: "Fuchsia" },
   { color: "pink", label: "Pink" },
+  { color: "rose", label: "Rose" },
   { color: "red", label: "Red" },
   { color: "orange", label: "Orange" },
   { color: "amber", label: "Amber" },
+  { color: "yellow", label: "Yellow" },
   { color: "lime", label: "Lime" },
+  { color: "green", label: "Green" },
   { color: "emerald", label: "Emerald" },
   { color: "teal", label: "Teal" },
+  { color: "cyan", label: "Cyan" },
+  { color: "sky", label: "Sky" },
   { color: "gray", label: "Gray" },
+  { color: "white", label: "White" },
   { color: "black", label: "Black" },
 ];
 

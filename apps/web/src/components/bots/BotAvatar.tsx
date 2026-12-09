@@ -3,174 +3,182 @@ import type {
   BotAvatarColor,
   BotAvatarShape,
 } from "@t3tools/contracts";
-import type { ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
+import pupAstroUrl from "./assets/pup-astro.webp";
+import pupBeanieUrl from "./assets/pup-beanie.webp";
+import pupClassicUrl from "./assets/pup-classic.webp";
+import pupHeadphonesUrl from "./assets/pup-headphones.webp";
+import pupHoodieUrl from "./assets/pup-hoodie.webp";
+import pupVisorUrl from "./assets/pup-visor.webp";
+import "./bot-avatar.css";
 
-const OBSIDIAN = "#141418";
-const IVORY = "#F4F1EA";
+interface BotColorPalette {
+  readonly hi: string;
+  readonly mid: string;
+  readonly lo: string;
+}
 
-// Matte tones that read on dark chrome; dark covers get ivory eyes so the face stays legible.
-export const BOT_AVATAR_COLOR_HEX: Readonly<Record<BotAvatarColor, string>> = {
-  gray: "#A1A1AA",
-  red: "#F28B82",
-  orange: "#F6A86B",
-  amber: "#F5C451",
-  yellow: "#EEDC6A",
-  lime: "#B5DC6A",
-  green: "#7BD192",
-  emerald: "#5FCFA4",
-  teal: "#5CC8BE",
-  cyan: "#6CCCE0",
-  sky: "#7DBEF0",
-  blue: "#8AA8F5",
-  indigo: "#9B9CF2",
-  violet: "#B29AF0",
-  purple: "#C79BEB",
-  fuchsia: "#E49CE6",
-  pink: "#F09CC6",
-  rose: "#F2959F",
-  white: IVORY,
-  black: "#2B2B33",
+export const BOT_AVATAR_PALETTE: Readonly<Record<BotAvatarColor, BotColorPalette>> = {
+  gray: { hi: "#A1A1AA", mid: "#71717A", lo: "#3F3F46" },
+  red: { hi: "#F87171", mid: "#EF4444", lo: "#991B1B" },
+  orange: { hi: "#FB923C", mid: "#F97316", lo: "#9A3412" },
+  amber: { hi: "#FBBF24", mid: "#F59E0B", lo: "#92400E" },
+  yellow: { hi: "#FDE047", mid: "#EAB308", lo: "#854D0E" },
+  lime: { hi: "#A3E635", mid: "#84CC16", lo: "#3F6212" },
+  green: { hi: "#4ADE80", mid: "#22C55E", lo: "#166534" },
+  emerald: { hi: "#34D399", mid: "#10B981", lo: "#065F46" },
+  teal: { hi: "#2DD4BF", mid: "#14B8A6", lo: "#115E59" },
+  cyan: { hi: "#22D3EE", mid: "#06B6D4", lo: "#155E75" },
+  sky: { hi: "#38BDF8", mid: "#0EA5E9", lo: "#075985" },
+  blue: { hi: "#60A5FA", mid: "#3B82F6", lo: "#1D4ED8" },
+  indigo: { hi: "#818CF8", mid: "#6366F1", lo: "#3730A3" },
+  violet: { hi: "#A78BFA", mid: "#8B5CF6", lo: "#5B21B6" },
+  purple: { hi: "#C084FC", mid: "#A855F7", lo: "#6B21A8" },
+  fuchsia: { hi: "#E879F9", mid: "#D946EF", lo: "#86198F" },
+  pink: { hi: "#F472B6", mid: "#EC4899", lo: "#9D174D" },
+  rose: { hi: "#FB7185", mid: "#F43F5E", lo: "#9F1239" },
+  white: { hi: "#FFFFFF", mid: "#E4E4E7", lo: "#A1A1AA" },
+  black: { hi: "#52525B", mid: "#27272A", lo: "#09090B" },
 };
 
-const DARK_COVERS: ReadonlySet<BotAvatarColor> = new Set(["black"]);
+export const BOT_AVATAR_COLOR_HEX: Readonly<Record<BotAvatarColor, string>> = {
+  gray: BOT_AVATAR_PALETTE.gray.mid,
+  red: BOT_AVATAR_PALETTE.red.mid,
+  orange: BOT_AVATAR_PALETTE.orange.mid,
+  amber: BOT_AVATAR_PALETTE.amber.mid,
+  yellow: BOT_AVATAR_PALETTE.yellow.mid,
+  lime: BOT_AVATAR_PALETTE.lime.mid,
+  green: BOT_AVATAR_PALETTE.green.mid,
+  emerald: BOT_AVATAR_PALETTE.emerald.mid,
+  teal: BOT_AVATAR_PALETTE.teal.mid,
+  cyan: BOT_AVATAR_PALETTE.cyan.mid,
+  sky: BOT_AVATAR_PALETTE.sky.mid,
+  blue: BOT_AVATAR_PALETTE.blue.mid,
+  indigo: BOT_AVATAR_PALETTE.indigo.mid,
+  violet: BOT_AVATAR_PALETTE.violet.mid,
+  purple: BOT_AVATAR_PALETTE.purple.mid,
+  fuchsia: BOT_AVATAR_PALETTE.fuchsia.mid,
+  pink: BOT_AVATAR_PALETTE.pink.mid,
+  rose: BOT_AVATAR_PALETTE.rose.mid,
+  white: BOT_AVATAR_PALETTE.white.mid,
+  black: BOT_AVATAR_PALETTE.black.mid,
+};
+
+const PUP_SPRITES: Readonly<Record<BotAvatarShape, string>> = {
+  circle: pupClassicUrl,
+  squircle: pupVisorUrl,
+  square: pupHeadphonesUrl,
+  hexagon: pupAstroUrl,
+  diamond: pupBeanieUrl,
+  bell: pupHoodieUrl,
+};
 
 const SIZE_CLASSES = {
-  xs: "size-5",
-  sm: "size-6",
-  md: "size-8",
-  lg: "size-12",
-  xl: "size-24",
+  xs: "size-5 p-[1.5px] rounded-[6px]",
+  sm: "size-6 p-[1.5px] rounded-[7px]",
+  md: "size-8 p-[2px] rounded-[10px]",
+  lg: "size-12 p-[2.5px] rounded-[14px]",
+  xl: "size-24 p-[3.5px] rounded-[26px]",
+} as const;
+
+const INNER_RADIUS = {
+  xs: "rounded-[4.5px]",
+  sm: "rounded-[5.5px]",
+  md: "rounded-[8px]",
+  lg: "rounded-[11.5px]",
+  xl: "rounded-[22.5px]",
+} as const;
+
+const BADGE_SIZES = {
+  xs: "size-2.5 -top-0.5 -right-0.5",
+  sm: "size-3 -top-0.5 -right-0.5",
+  md: "size-3.5 -top-1 -right-1",
+  lg: "size-4 -top-1 -right-1",
+  xl: "size-6 -top-1 -right-1",
 } as const;
 
 type BotAvatarSize = keyof typeof SIZE_CLASSES;
-
-interface FaceGeometry {
-  readonly body: (fill: string) => ReactNode;
-  /** Eye centres; each pill tilts a little differently so the face looks curious, not stamped. */
-  readonly eyes: readonly [readonly [number, number], readonly [number, number]];
-}
-
-const roundedPolygon = (points: string) => (fill: string) => (
-  <polygon points={points} fill={fill} stroke={fill} strokeWidth={10} strokeLinejoin="round" />
-);
-
-const FACES: Readonly<Record<BotAvatarShape, FaceGeometry>> = {
-  circle: {
-    body: (fill) => (
-      <path
-        d="M33 6C48 6 58 17 58 33C58 49 46 58 31 58C16 58 6 48 6 32C6 16 18 6 33 6Z"
-        fill={fill}
-      />
-    ),
-    eyes: [
-      [25, 30],
-      [39, 29],
-    ],
-  },
-  squircle: {
-    body: (fill) => (
-      <g fill={fill}>
-        <circle cx={17} cy={15} r={8} />
-        <circle cx={47} cy={15} r={8} />
-        <rect x={6} y={13} width={52} height={45} rx={19} />
-      </g>
-    ),
-    eyes: [
-      [25, 35],
-      [39, 35],
-    ],
-  },
-  square: {
-    body: (fill) => <rect x={7} y={7} width={50} height={50} rx={14} fill={fill} />,
-    eyes: [
-      [25, 31],
-      [39, 31],
-    ],
-  },
-  hexagon: {
-    body: roundedPolygon("23,10 41,10 54,23 54,41 41,54 23,54 10,41 10,23"),
-    eyes: [
-      [25, 31],
-      [39, 31],
-    ],
-  },
-  diamond: {
-    body: roundedPolygon("32,9 55,32 32,55 9,32"),
-    eyes: [
-      [26, 32],
-      [38, 32],
-    ],
-  },
-  bell: {
-    body: (fill) => (
-      <path
-        d="M32 6C45 6 53 16 53 29V42C53 45 55 47 57 49C59 51 58 56 54 56H10C6 56 5 51 7 49C9 47 11 45 11 42V29C11 16 19 6 32 6Z"
-        fill={fill}
-      />
-    ),
-    eyes: [
-      [25, 32],
-      [39, 32],
-    ],
-  },
-};
-
-const EYE_TILT = [-9, -4] as const;
+export type BotAvatarMood = "idle" | "working" | "waiting";
 
 export function BotAvatar({
   avatar,
   name,
   size = "md",
   primary = false,
+  mood = "idle",
   className,
 }: {
   readonly avatar: BotAvatarValue;
-  /** Labels the face for assistive tech; omit when a visible name sits beside it. */
+  /** Labels the avatar for assistive tech; omit when a visible name sits beside it. */
   readonly name?: string;
   readonly size?: BotAvatarSize;
   readonly primary?: boolean;
+  readonly mood?: BotAvatarMood;
   readonly className?: string;
 }) {
-  const face = FACES[avatar.shape];
-  const body = BOT_AVATAR_COLOR_HEX[avatar.coverColor];
-  const eye = DARK_COVERS.has(avatar.coverColor) ? IVORY : OBSIDIAN;
+  const palette = BOT_AVATAR_PALETTE[avatar.coverColor];
+  const sprite = PUP_SPRITES[avatar.shape];
   const label = name === undefined ? undefined : primary ? `${name}, primary bot` : name;
+  const haloBackground =
+    mood === "waiting"
+      ? "conic-gradient(from 0deg, #FBBF24, #F59E0B, #FEF3C7, #F59E0B, #FBBF24)"
+      : `conic-gradient(from 0deg, ${palette.hi}, ${palette.mid}, rgba(255,255,255,0.88), ${palette.mid}, ${palette.hi})`;
+
   return (
-    <svg
-      viewBox="0 0 64 64"
+    <span
       data-slot="bot-avatar"
       data-shape={avatar.shape}
       data-color={avatar.coverColor}
+      data-mood={mood}
       role={label === undefined ? undefined : "img"}
       aria-label={label}
       aria-hidden={label === undefined ? true : undefined}
-      className={cn("shrink-0 overflow-visible", SIZE_CLASSES[size], className)}
+      className={cn("relative inline-flex shrink-0 select-none", SIZE_CLASSES[size], className)}
     >
-      {face.body(body)}
-      {face.eyes.map(([cx, cy], index) => (
-        <rect
-          key={index === 0 ? "left" : "right"}
-          x={cx - 2.75}
-          y={cy - 6}
-          width={5.5}
-          height={12}
-          rx={2.75}
-          fill={eye}
-          transform={`rotate(${EYE_TILT[index]} ${cx} ${cy})`}
+      <span
+        aria-hidden="true"
+        className={cn("absolute inset-0 overflow-hidden", SIZE_CLASSES[size], "p-0")}
+      >
+        <span
+          data-slot="bot-avatar-halo"
+          className="absolute -inset-[45%] opacity-35"
+          style={{ background: haloBackground }}
         />
-      ))}
+      </span>
+      <span
+        className={cn(
+          "relative z-1 flex size-full items-center justify-center overflow-hidden shadow-xs",
+          INNER_RADIUS[size],
+        )}
+        style={{
+          background: `radial-gradient(circle at 38% 28%, ${palette.hi} 0%, ${palette.mid} 48%, ${palette.lo} 100%)`,
+        }}
+      >
+        <img
+          data-slot="bot-avatar-sprite"
+          src={sprite}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className="size-[94%] object-contain drop-shadow-xs"
+        />
+      </span>
       {primary ? (
-        <g data-slot="bot-avatar-primary">
-          <circle cx={54} cy={10} r={9} fill={OBSIDIAN} />
-          <path
-            d="M54 4.6L55.6 8.1L59.4 8.5L56.6 11.1L57.4 14.9L54 13L50.6 14.9L51.4 11.1L48.6 8.5L52.4 8.1Z"
-            fill="currentColor"
-            className="text-warning"
-          />
-        </g>
+        <span
+          data-slot="bot-avatar-primary"
+          aria-hidden="true"
+          className={cn(
+            "absolute z-10 flex items-center justify-center rounded-full text-warning ring-1 ring-black/25",
+            BADGE_SIZES[size],
+          )}
+          style={{ backgroundColor: "#141418" }}
+        >
+          <svg viewBox="0 0 16 16" className="size-[72%] fill-current">
+            <path d="M8 1.5L9.9 5.5L14.3 6L11.1 9L11.9 13.4L8 11.2L4.1 13.4L4.9 9L1.7 6L6.1 5.5Z" />
+          </svg>
+        </span>
       ) : null}
-    </svg>
+    </span>
   );
 }
