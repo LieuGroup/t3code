@@ -1,14 +1,24 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { BotProfile, EnvironmentId } from "@t3tools/contracts";
-import { PencilIcon, PinIcon, PinOffIcon, StarIcon, Trash2Icon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  MoreHorizontalIcon,
+  PencilIcon,
+  PinIcon,
+  PinOffIcon,
+  StarIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
+import { cn } from "~/lib/utils";
 import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Textarea } from "../ui/textarea";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarPicker } from "./BotAvatarPicker";
@@ -30,6 +40,9 @@ function BotQuickEdit({
   const [modelSelection, setModelSelection] = useState(bot.modelSelection);
   const [coderModelSelection, setCoderModelSelection] = useState(bot.coderModelSelection ?? null);
   const [loopModelSelection, setLoopModelSelection] = useState(bot.loopModelSelection ?? null);
+  const [showRoleOverrides, setShowRoleOverrides] = useState(
+    bot.coderModelSelection !== null || bot.loopModelSelection !== null,
+  );
   const [busy, setBusy] = useState(false);
   const update = useAtomCommand(botPlatformEnvironment.botsUpdate);
   const trimmedName = name.trim();
@@ -81,33 +94,54 @@ function BotQuickEdit({
         onChange={(event) => setInstructions(event.target.value)}
       />
       <div className="flex flex-col gap-1">
-        <Label>Default engine</Label>
+        <Label>Engine</Label>
         <BotModelSelect
           environmentId={environmentId}
           value={modelSelection}
           onChange={setModelSelection}
-          ariaLabel={"Default engine"}
+          ariaLabel={"Engine"}
         />
       </div>
-      <div className="flex flex-col gap-1">
-        <Label>Coder / worker engine</Label>
-        <BotModelSelect
-          environmentId={environmentId}
-          value={coderModelSelection}
-          onChange={setCoderModelSelection}
-          defaultLabel={"Same as default engine"}
-          ariaLabel={"Coder engine"}
-        />
-      </div>
-      <div className="flex flex-col gap-1">
-        <Label>Routine / loop engine</Label>
-        <BotModelSelect
-          environmentId={environmentId}
-          value={loopModelSelection}
-          onChange={setLoopModelSelection}
-          defaultLabel={"Same as default engine"}
-          ariaLabel={"Routine engine"}
-        />
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          aria-expanded={showRoleOverrides}
+          onClick={() => setShowRoleOverrides((current) => !current)}
+          className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-3.5 shrink-0 transition-transform",
+              !showRoleOverrides && "-rotate-90",
+            )}
+          />
+          <span>Role overrides</span>
+        </button>
+        {showRoleOverrides ? (
+          <div className="flex flex-col gap-2.5 border-s border-border ps-3">
+            <div className="flex flex-col gap-1">
+              <Label>Worker engine</Label>
+              <BotModelSelect
+                environmentId={environmentId}
+                value={coderModelSelection}
+                onChange={setCoderModelSelection}
+                defaultLabel={"Same as main engine"}
+                ariaLabel={"Worker engine"}
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label>Routine engine</Label>
+              <BotModelSelect
+                environmentId={environmentId}
+                value={loopModelSelection}
+                onChange={setLoopModelSelection}
+                defaultLabel={"Same as main engine"}
+                ariaLabel={"Routine engine"}
+              />
+            </div>
+          </div>
+        ) : null}
       </div>
       <div className="flex justify-end gap-1">
         <Button size="xs" variant="ghost" onClick={onDone}>
@@ -156,8 +190,8 @@ export function BotInspectorIdentity({
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-3">
+    <div className="flex flex-col gap-2.5">
+      <div className="flex items-start gap-2.5">
         <BotAvatar avatar={bot.avatar} size="lg" primary={bot.isPrimary} />
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-sm font-semibold text-foreground">{bot.name}</span>
@@ -171,64 +205,76 @@ export function BotInspectorIdentity({
               {[
                 bot.modelSelection?.model,
                 bot.coderModelSelection ? `workers: ${bot.coderModelSelection.model}` : null,
-                bot.loopModelSelection ? `loops: ${bot.loopModelSelection.model}` : null,
+                bot.loopModelSelection ? `routines: ${bot.loopModelSelection.model}` : null,
               ]
                 .filter((part): part is string => part !== null && part !== undefined)
                 .join(" · ")}
             </span>
           ) : null}
         </div>
+        {canOperate ? (
+          <div className="flex shrink-0 items-center gap-1">
+            <Button size="xs" variant="outline" onClick={() => setEditing(true)}>
+              <PencilIcon />
+              Edit
+            </Button>
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    size="icon-xs"
+                    variant="outline"
+                    disabled={busy}
+                    aria-label={"More bot actions"}
+                  />
+                }
+              >
+                <MoreHorizontalIcon />
+              </MenuTrigger>
+              <MenuPopup align="end">
+                <MenuItem
+                  disabled={busy}
+                  onClick={() =>
+                    void run(() =>
+                      setRosterPrefs({
+                        environmentId,
+                        input: { prefs: [{ botId: bot.id, pinned: !pinned }] },
+                      }),
+                    )
+                  }
+                >
+                  {pinned ? <PinOffIcon /> : <PinIcon />}
+                  {pinned ? "Unpin" : "Pin"}
+                </MenuItem>
+                {bot.isPrimary ? null : (
+                  <MenuItem
+                    disabled={busy}
+                    onClick={() =>
+                      void run(() => setPrimary({ environmentId, input: { botId: bot.id } }))
+                    }
+                  >
+                    <StarIcon />
+                    Make primary
+                  </MenuItem>
+                )}
+                <MenuSeparator />
+                <MenuItem
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={() => void confirmDelete()}
+                >
+                  <Trash2Icon />
+                  Delete
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          </div>
+        ) : null}
       </div>
       {bot.instructions.length > 0 ? (
-        <p className="line-clamp-4 text-xs whitespace-pre-wrap text-muted-foreground">
+        <p className="line-clamp-3 text-xs whitespace-pre-wrap text-muted-foreground">
           {bot.instructions}
         </p>
-      ) : null}
-      {canOperate ? (
-        <div className="flex flex-wrap gap-1">
-          <Button size="xs" variant="outline" onClick={() => setEditing(true)}>
-            <PencilIcon />
-            Edit
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy}
-            onClick={() =>
-              void run(() =>
-                setRosterPrefs({
-                  environmentId,
-                  input: { prefs: [{ botId: bot.id, pinned: !pinned }] },
-                }),
-              )
-            }
-          >
-            {pinned ? <PinOffIcon /> : <PinIcon />}
-            {pinned ? "Unpin" : "Pin"}
-          </Button>
-          {bot.isPrimary ? null : (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={busy}
-              onClick={() =>
-                void run(() => setPrimary({ environmentId, input: { botId: bot.id } }))
-              }
-            >
-              <StarIcon />
-              Make primary
-            </Button>
-          )}
-          <Button
-            size="xs"
-            variant="destructive-outline"
-            disabled={busy}
-            onClick={() => void confirmDelete()}
-          >
-            <Trash2Icon />
-            Delete
-          </Button>
-        </div>
       ) : null}
     </div>
   );

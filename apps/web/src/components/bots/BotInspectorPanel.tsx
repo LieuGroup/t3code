@@ -23,9 +23,16 @@ import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { toastManager } from "../ui/toast";
-import { BotAutonomyControls, describeAutonomySummary } from "./BotAutonomyControls";
+import {
+  BotGuardrailsControls,
+  BotRoutinesControls,
+  BotWorkersList,
+  describeApprovalModeLabel,
+  describeRoutinesSummary,
+  describeWorkersSummary,
+} from "./BotAutonomyControls";
 import { BotDecisionQueue } from "./BotDecisionQueue";
-import { BotInspectorAppAccess } from "./BotInspectorAppAccess";
+import { BotAppAccessControls, describeAppAccessSummary } from "./BotInspectorAppAccess";
 import { BotInspectorIdentity } from "./BotInspectorIdentity";
 import { BotInspectorPlaybooks } from "./BotInspectorPlaybooks";
 import { BOT_INSPECTOR_SETTINGS_LINK_CLASS, BotInspectorSection } from "./BotInspectorSection";
@@ -279,7 +286,7 @@ function BotInspectorDecisions({
   );
 }
 
-function BotInspectorAutonomy({
+function BotInspectorRoutines({
   environmentId,
   bot,
 }: {
@@ -294,9 +301,6 @@ function BotInspectorAutonomy({
   );
   const triggersQuery = useEnvironmentQuery(
     botPlatformEnvironment.triggersList({ environmentId, input: { botId: bot.id } }),
-  );
-  const workersQuery = useEnvironmentQuery(
-    botPlatformEnvironment.workersList({ environmentId, input: { botId: bot.id } }),
   );
   const loopRunsQuery = useEnvironmentQuery(
     botPlatformEnvironment.loopRunsList({ environmentId, input: { botId: bot.id, limit: 20 } }),
@@ -337,7 +341,7 @@ function BotInspectorAutonomy({
     if (result._tag !== "Success") return null;
     toastManager.add({
       type: "success",
-      title: "Trigger created",
+      title: "Routine created",
       description: input.name,
     });
     return { revealedWebhookKey: result.value.revealedWebhookKey ?? null };
@@ -346,7 +350,7 @@ function BotInspectorAutonomy({
   const handleDeleteTrigger = async (trigger: BotTrigger) => {
     if (!canDeleteTrigger || saving) return;
     const confirmed = await (requestConfirmDialog(
-      `Delete trigger "${trigger.name}"? This cannot be undone.`,
+      `Delete routine "${trigger.name}"? This cannot be undone.`,
       { variant: "destructive" },
     ) ?? Promise.resolve(false));
     if (!confirmed) return;
@@ -391,7 +395,7 @@ function BotInspectorAutonomy({
       toastManager.add({
         type: "info",
         title: "Routine started",
-        description: `${bot.name} is running this trigger in its routine side session.`,
+        description: `${bot.name} is running this routine in its background session.`,
       });
     } else if (status === "skipped_noop") {
       toastManager.add({
@@ -404,19 +408,19 @@ function BotInspectorAutonomy({
       toastManager.add({
         type: "error",
         title: "Routine failed",
-        description: result.value.run.summary ?? "Trigger failed before starting.",
+        description: result.value.run.summary ?? "Routine failed before starting.",
       });
     } else if (status === "skipped_cooldown") {
       toastManager.add({
         type: "info",
-        title: "Trigger is cooling down",
+        title: "Routine is cooling down",
         description: "Another routine run is in flight or cooling down.",
       });
     } else if (status === "skipped_budget") {
       toastManager.add({
         type: "warning",
         title: "Daily run cap reached",
-        description: "Raise max runs per day to run more routines today.",
+        description: "Raise the daily run cap to run more routines today.",
       });
     }
   };
@@ -426,23 +430,21 @@ function BotInspectorAutonomy({
       ? policyQuery.isPending
         ? "Loading…"
         : "Unavailable"
-      : describeAutonomySummary({
+      : describeRoutinesSummary({
           policy: policyQuery.data.policy,
           triggers: triggersQuery.data?.triggers ?? [],
-          workers: workersQuery.data?.workers ?? [],
         });
 
   return (
-    <BotInspectorSection title={"Autonomy & loops"} summary={summary}>
+    <BotInspectorSection title={"Routines & Webhooks"} summary={summary}>
       {policyQuery.data === null ? (
         <p className="text-xs text-muted-foreground">
-          {policyQuery.isPending ? "Loading autonomy policy…" : "Autonomy policy unavailable."}
+          {policyQuery.isPending ? "Loading routines…" : "Routines unavailable."}
         </p>
       ) : (
-        <BotAutonomyControls
+        <BotRoutinesControls
           policy={policyQuery.data.policy}
           triggers={triggersQuery.data?.triggers ?? []}
-          workers={workersQuery.data?.workers ?? []}
           loopRuns={loopRunsQuery.data?.runs ?? []}
           busyTriggerId={busyTriggerId}
           disabled={!canSetPolicy || saving}
@@ -470,6 +472,79 @@ function BotInspectorAutonomy({
   );
 }
 
+function BotInspectorGuardrails({
+  environmentId,
+  bot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bot: BotProfile;
+}) {
+  const [saving, setSaving] = useState(false);
+  const policyQuery = useEnvironmentQuery(
+    botPlatformEnvironment.autonomyGetPolicy({ environmentId, input: { botId: bot.id } }),
+  );
+  const canSetPolicy = useAtomValue(
+    botPlatformEnvironment.autonomySetPolicy.permissionAtom(environmentId),
+  );
+  const setPolicy = useAtomCommand(botPlatformEnvironment.autonomySetPolicy);
+
+  const handleUpdatePolicy = async (input: BotAutonomyPolicySetInput) => {
+    if (!canSetPolicy || saving) return;
+    setSaving(true);
+    await setPolicy({ environmentId, input });
+    setSaving(false);
+  };
+
+  const accessSummary = describeAppAccessSummary(bot);
+  const summary =
+    policyQuery.data === null
+      ? accessSummary
+      : `${accessSummary} · ${describeApprovalModeLabel(policyQuery.data.policy)}`;
+
+  return (
+    <BotInspectorSection title={"Setup & Guardrails"} summary={summary}>
+      <BotAppAccessControls environmentId={environmentId} bot={bot} />
+      {policyQuery.data !== null ? (
+        <div className="border-t border-border pt-2.5">
+          <BotGuardrailsControls
+            policy={policyQuery.data.policy}
+            disabled={!canSetPolicy || saving}
+            onUpdatePolicy={(input) => void handleUpdatePolicy(input)}
+          />
+        </div>
+      ) : null}
+    </BotInspectorSection>
+  );
+}
+
+function BotInspectorWorkers({
+  environmentId,
+  bot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bot: BotProfile;
+}) {
+  const router = useRouter();
+  const workersQuery = useEnvironmentQuery(
+    botPlatformEnvironment.workersList({ environmentId, input: { botId: bot.id } }),
+  );
+  const workers = workersQuery.data?.workers ?? [];
+  if (workers.length === 0) return null;
+  return (
+    <BotInspectorSection title={"Workers"} summary={describeWorkersSummary(workers)}>
+      <BotWorkersList
+        workers={workers}
+        onOpenWorkerThread={(workerThreadId) =>
+          void router.navigate({
+            to: "/$environmentId/$threadId",
+            params: { environmentId, threadId: workerThreadId },
+          })
+        }
+      />
+    </BotInspectorSection>
+  );
+}
+
 export function BotInspectorPanel({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const { environmentId, threadId } = threadRef;
   const match = useBotSessionForThread(environmentId, threadId);
@@ -483,20 +558,21 @@ export function BotInspectorPanel({ threadRef }: { readonly threadRef: ScopedThr
     match.mainSessions.find((candidate) => candidate.endedAt === null)?.threadId ?? threadId;
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto" data-slot="bot-inspector">
-      <BotInspectorSection title={"Bot"} alwaysOpen>
+      <section className="flex flex-col border-b border-border px-3 py-3" data-slot="bot-identity">
         <BotInspectorIdentity environmentId={environmentId} bot={bot} />
-      </BotInspectorSection>
+      </section>
       <BotInspectorDecisions
         environmentId={environmentId}
         bot={bot}
         targetThreadId={activeThreadId}
       />
-      <BotInspectorAutonomy environmentId={environmentId} bot={bot} />
+      <BotInspectorRoutines environmentId={environmentId} bot={bot} />
+      <BotInspectorGuardrails environmentId={environmentId} bot={bot} />
       <BotInspectorMemory environmentId={environmentId} bot={bot} />
       <BotInspectorPlaybooks key={bot.id} environmentId={environmentId} bot={bot} />
       <BotInspectorServices environmentId={environmentId} bot={bot} threadId={threadId} />
       <BotInspectorSessions environmentId={environmentId} bot={bot} threadId={threadId} />
-      <BotInspectorAppAccess environmentId={environmentId} bot={bot} />
+      <BotInspectorWorkers environmentId={environmentId} bot={bot} />
     </div>
   );
 }

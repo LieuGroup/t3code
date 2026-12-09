@@ -1,19 +1,28 @@
 import { useAtomValue } from "@effect/atom-react";
 import { buildBotRosterView } from "@t3tools/client-runtime/state/bot-platform";
-import type { BotProfile, EnvironmentId } from "@t3tools/contracts";
+import { selectPendingBotDecisions } from "@t3tools/client-runtime/state/bot-platform-cockpit";
+import type { BotId, BotProfile, EnvironmentId } from "@t3tools/contracts";
 import { useParams } from "@tanstack/react-router";
 import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 
+import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
 import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useEnvironmentQuery } from "~/state/query";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { SidebarGroup, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { BotAvatar } from "./BotAvatar";
 import { CreateBotDialog } from "./CreateBotDialog";
-import { useBotList, useBotSessions, useOpenBotConversation } from "./useBotPlatform";
+import {
+  useBotList,
+  useBotPendingDecisions,
+  useBotSessions,
+  useBotTrackedWorkers,
+  useOpenBotConversation,
+} from "./useBotPlatform";
 
 function UnreadDot({ className }: { readonly className?: string }) {
   return (
@@ -28,10 +37,12 @@ function UnreadDot({ className }: { readonly className?: string }) {
 function PinnedBotTile({
   bot,
   active,
+  pendingCount,
   onOpen,
 }: {
   readonly bot: BotProfile;
   readonly active: boolean;
+  readonly pendingCount: number;
   readonly onOpen: () => void;
 }) {
   return (
@@ -45,7 +56,21 @@ function PinnedBotTile({
       <span className="w-full truncate text-center text-2xs font-medium text-sidebar-foreground">
         {bot.name}
       </span>
-      {bot.unread ? <UnreadDot className="absolute top-1.5 left-1.5" /> : null}
+      {pendingCount > 0 ? (
+        <span className="absolute top-1 left-1">
+          <Badge
+            variant="warning"
+            size="sm"
+            aria-label={
+              pendingCount === 1 ? "1 approval waiting" : `${pendingCount} approvals waiting`
+            }
+          >
+            {pendingCount}
+          </Badge>
+        </span>
+      ) : bot.unread ? (
+        <UnreadDot className="absolute top-1.5 left-1.5" />
+      ) : null}
     </button>
   );
 }
@@ -53,31 +78,54 @@ function PinnedBotTile({
 function BotRow({
   bot,
   active,
+  pendingCount,
+  activeWorkerCount,
   onOpen,
 }: {
   readonly bot: BotProfile;
   readonly active: boolean;
+  readonly pendingCount: number;
+  readonly activeWorkerCount: number;
   readonly onOpen: () => void;
 }) {
+  const subtitle =
+    activeWorkerCount > 0
+      ? activeWorkerCount === 1
+        ? "1 worker running"
+        : `${activeWorkerCount} workers running`
+      : bot.description;
   return (
     <SidebarMenuItem>
       <SidebarMenuButton size="lg" isActive={active} onClick={onOpen}>
         <BotAvatar avatar={bot.avatar} size="md" primary={bot.isPrimary} />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-sidebar-foreground">{bot.name}</span>
-          {bot.description.length > 0 ? (
+          {subtitle.length > 0 ? (
             <span className="truncate text-xs font-normal text-sidebar-muted-foreground">
-              {bot.description}
+              {subtitle}
             </span>
           ) : null}
         </span>
-        {bot.unread ? <UnreadDot /> : null}
+        {pendingCount > 0 ? (
+          <Badge
+            variant="warning"
+            size="sm"
+            aria-label={
+              pendingCount === 1 ? "1 approval waiting" : `${pendingCount} approvals waiting`
+            }
+          >
+            {pendingCount}
+          </Badge>
+        ) : bot.unread ? (
+          <UnreadDot />
+        ) : null}
       </SidebarMenuButton>
     </SidebarMenuItem>
   );
 }
 
 export function BotsSidebarSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
   const [expanded, setExpanded] = useState(true);
   const [creating, setCreating] = useState(false);
   const bots = useBotList(environmentId);
@@ -85,6 +133,8 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
     bots.supported ? botPlatformEnvironment.sectionsList({ environmentId, input: {} }) : null,
   );
   const sessions = useBotSessions(environmentId);
+  const workers = useBotTrackedWorkers(environmentId);
+  const pendingDecisions = useBotPendingDecisions(environmentId);
   const canCreate = useAtomValue(botPlatformEnvironment.botsCreate.permissionAtom(environmentId));
   const routeThreadId = useParams({ strict: false, select: (params) => params.threadId });
   const { openConversation } = useOpenBotConversation();
@@ -95,10 +145,24 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
     bots: bots.data.bots.filter((bot) => !bot.hidden),
     sections: sections.data?.sections ?? [],
   });
+  const pendingCountByBotId = new Map<BotId, number>();
+  for (const decision of selectPendingBotDecisions(pendingDecisions.data?.decisions ?? [], nowMs)) {
+    pendingCountByBotId.set(decision.botId, (pendingCountByBotId.get(decision.botId) ?? 0) + 1);
+  }
+  const activeWorkerCountByBotId = new Map<BotId, number>();
+  for (const worker of workers.data?.workers ?? []) {
+    if (worker.state === "running" || worker.state === "waiting_approval") {
+      activeWorkerCountByBotId.set(
+        worker.botId,
+        (activeWorkerCountByBotId.get(worker.botId) ?? 0) + 1,
+      );
+    }
+  }
   const activeBotId =
     routeThreadId === undefined
       ? null
       : (sessions.data?.sessions.find((session) => session.threadId === routeThreadId)?.botId ??
+        workers.data?.workers.find((worker) => worker.workerThreadId === routeThreadId)?.botId ??
         null);
   const open = (bot: BotProfile) => void openConversation(environmentId, bot.id);
   const isEmpty = bots.data.bots.every((bot) => bot.deletedAt !== null || bot.hidden);
@@ -139,6 +203,7 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
                     key={bot.id}
                     bot={bot}
                     active={bot.id === activeBotId}
+                    pendingCount={pendingCountByBotId.get(bot.id) ?? 0}
                     onOpen={() => open(bot)}
                   />
                 ))}
@@ -157,6 +222,8 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
                         key={bot.id}
                         bot={bot}
                         active={bot.id === activeBotId}
+                        pendingCount={pendingCountByBotId.get(bot.id) ?? 0}
+                        activeWorkerCount={activeWorkerCountByBotId.get(bot.id) ?? 0}
                         onOpen={() => open(bot)}
                       />
                     ))}
@@ -170,6 +237,8 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
                     key={bot.id}
                     bot={bot}
                     active={bot.id === activeBotId}
+                    pendingCount={pendingCountByBotId.get(bot.id) ?? 0}
+                    activeWorkerCount={activeWorkerCountByBotId.get(bot.id) ?? 0}
                     onOpen={() => open(bot)}
                   />
                 ))}

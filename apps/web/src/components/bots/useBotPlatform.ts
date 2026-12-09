@@ -28,6 +28,7 @@ import { toastManager } from "../ui/toast";
 
 // One page of sessions maps threads to bots; older sessions past it show as plain threads.
 const BOT_SESSION_LOOKUP_LIMIT = 200;
+const BOT_PENDING_DECISIONS_LOOKUP_LIMIT = 50;
 
 const inFlightMarkReadKeys = new Set<string>();
 
@@ -92,6 +93,29 @@ export function useBotSessions(environmentId: EnvironmentId | null) {
       ? botPlatformEnvironment.sessionsList({
           environmentId,
           input: { includeEnded: true, limit: BOT_SESSION_LOOKUP_LIMIT },
+        })
+      : null,
+  );
+}
+
+/** Tracked worker threads launched by bots on this environment. */
+export function useBotTrackedWorkers(environmentId: EnvironmentId | null) {
+  const supported = useBotPlatformSupport(environmentId) === true;
+  return useEnvironmentQuery(
+    environmentId !== null && supported
+      ? botPlatformEnvironment.workersList({ environmentId, input: {} })
+      : null,
+  );
+}
+
+/** Pending bot decisions across all bots on this environment. */
+export function useBotPendingDecisions(environmentId: EnvironmentId | null) {
+  const supported = useBotPlatformSupport(environmentId) === true;
+  return useEnvironmentQuery(
+    environmentId !== null && supported
+      ? botPlatformEnvironment.decisionsList({
+          environmentId,
+          input: { state: "pending", limit: BOT_PENDING_DECISIONS_LOOKUP_LIMIT },
         })
       : null,
   );
@@ -199,7 +223,7 @@ export function useOpenBotConversation() {
         toastManager.add({
           type: "error",
           title: "Couldn't start a new session",
-          description: detail ?? "Try again or check this bot's engine in Bot details.",
+          description: detail ?? "Try again or check this bot's engine in Setup.",
         });
       }
       return false;

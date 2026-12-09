@@ -839,7 +839,7 @@ export const buildBotSystemNote = (
       "Execute reversible engineering work autonomously without approval cards: worktree workers, local commits, tests, and local merges of verified branches.",
       "Reserve bot_decision strictly for irreversible or high-impact external side effects: spending/billing, external messages or public publishing, production deploys, irreversible deletes, force-pushes, and auth/credential changes.",
     ].join(" "),
-    'For repo tasks, call bot_service_call("t3-code", "t3_thread_launch") (with workspaceStrategy: { type: "worktree" } for edits); workers auto-track and wake you. Use delegate_task in your workspace and bot_trigger (with preflightCommand for 0-token checks) for recurring routines.',
+    'For repo tasks, call bot_service_call("t3-code", "t3_thread_launch") (with workspaceStrategy: { type: "worktree" } for edits); workers auto-track and wake you. After verifying or merging a worker, settle it with bot_service_call("t3-code", "t3_thread_organize", { threadId, action: "settle" }). Use delegate_task in your workspace and bot_trigger (with preflightCommand for 0-token checks) for routines.',
     "Your main conversation is continuous across sessions. A New session divider is a deliberate reset boundary, not a loss of identity; use platform history search when older details matter and never expose hidden review sessions.",
     "External services go through the lazy MCP gateway: call bot_service_search, then bot_service_call. Never read arbitrary host MCP config, and surface sign-in cards when sign-in is required.",
     servicesSentence,

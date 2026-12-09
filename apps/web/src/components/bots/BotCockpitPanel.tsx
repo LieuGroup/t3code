@@ -1,15 +1,12 @@
-import { selectPendingBotDecisions } from "@t3tools/client-runtime/state/bot-platform-cockpit";
 import type {
   BotCockpitAppSnapshot,
   BotCockpitAssetSummary,
   BotDecision,
-  BotDecisionId,
-  BotDecisionResolveInput,
   BotProfile,
   BotStateEntry,
   BotStateUpdatedBy,
 } from "@t3tools/contracts";
-import { ChevronDownIcon, ChevronRightIcon, LayoutDashboardIcon, PlusIcon } from "lucide-react";
+import { LayoutDashboardIcon, PlusIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -30,7 +27,6 @@ import { RefreshIcon } from "../ui/refresh-icon";
 import { Spinner } from "../ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { BotDecisionQueue } from "./BotDecisionQueue";
 import {
   buildCockpitStateMessage,
   COCKPIT_BRIDGE_MIN_ACTION_INTERVAL_MS,
@@ -80,7 +76,7 @@ function BotCockpitStateTable({
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold text-foreground">Live state</h3>
           <span className="text-xs text-muted-foreground tabular-nums">
-            {`${entries.length === 1 ? "1 key" : `${entries.length} keys`}`}
+            {entries.length === 1 ? "1 key" : `${entries.length} keys`}
           </span>
         </div>
         {entries.length === 0 ? (
@@ -156,10 +152,7 @@ export interface BotCockpitPanelProps {
   readonly loading: boolean;
   readonly onRefresh: () => void;
   readonly onSendPrompt: (prompt: string) => void;
-  readonly onResolveDecision: (input: BotDecisionResolveInput) => void;
   readonly onTriggerRun?: (triggerId?: string) => void;
-  readonly busyDecisionId?: BotDecisionId | null;
-  readonly protectedDomains?: ReadonlyArray<string>;
 }
 
 export function BotCockpitPanel({
@@ -169,10 +162,7 @@ export function BotCockpitPanel({
   loading,
   onRefresh,
   onSendPrompt,
-  onResolveDecision,
   onTriggerRun,
-  busyDecisionId = null,
-  protectedDomains,
 }: BotCockpitPanelProps) {
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
@@ -181,11 +171,9 @@ export function BotCockpitPanel({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const lastActionAtRef = useRef(0);
   const [view, setView] = useState<CockpitViewMode>("cockpit");
-  const [decisionsExpanded, setDecisionsExpanded] = useState(false);
 
   const hasApp = Boolean(snapshot?.hasApp && snapshot.entryHtml);
   const activeView: CockpitViewMode = hasApp ? view : "cockpit";
-  const pendingDecisions = selectPendingBotDecisions(decisions, nowMs);
   const updatedLabel =
     snapshot?.updatedAt != null
       ? `Updated ${formatRelativeTimeLabel(snapshot.updatedAt, nowMs)}`
@@ -297,44 +285,6 @@ export function BotCockpitPanel({
           </Button>
         </div>
       </header>
-
-      {pendingDecisions.length > 0 ? (
-        <section
-          className="flex shrink-0 flex-col gap-2 border-b border-border bg-muted/20 px-3 py-2"
-          data-slot="bot-cockpit-decisions"
-        >
-          <button
-            type="button"
-            onClick={() => setDecisionsExpanded((current) => !current)}
-            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1 py-0.5 text-left text-xs font-medium text-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <span className="flex items-center gap-1.5">
-              <span>
-                {`${pendingDecisions.length === 1 ? "1 decision waiting" : `${pendingDecisions.length} decisions waiting`}`}
-              </span>
-              <Badge variant="warning" size="sm">
-                {pendingDecisions.length}
-              </Badge>
-            </span>
-            {decisionsExpanded ? (
-              <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            ) : (
-              <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            )}
-          </button>
-          {decisionsExpanded ? (
-            <div className="max-h-72 overflow-y-auto">
-              <BotDecisionQueue
-                decisions={pendingDecisions}
-                onResolve={onResolveDecision}
-                busyDecisionId={busyDecisionId}
-                {...(protectedDomains !== undefined ? { protectedDomains } : {})}
-                showFilter={false}
-              />
-            </div>
-          ) : null}
-        </section>
-      ) : null}
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {loading && snapshot === null ? (

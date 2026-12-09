@@ -7,6 +7,11 @@ import {
 } from "lucide-react";
 import { useGT } from "gt-react";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
+// BEGIN LILBOT-HOOK: hide-bot-projects
+import { useParams } from "@tanstack/react-router";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { useBotSessionForThread } from "../bots/useBotPlatform";
+// END LILBOT-HOOK
 
 import { cn } from "~/lib/utils";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
@@ -61,6 +66,21 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   onToggleRightPanel,
 }: PanelLayoutControlsProps) {
   const gt = useGT();
+  // BEGIN LILBOT-HOOK: hide-bot-projects
+  const routeParams = useParams({
+    strict: false,
+    select: (params) => ({
+      environmentId: params.environmentId,
+      threadId: params.threadId,
+    }),
+  });
+  const isBotThread =
+    useBotSessionForThread(
+      routeParams.environmentId ? EnvironmentId.make(routeParams.environmentId) : null,
+      routeParams.threadId ? ThreadId.make(routeParams.threadId) : null,
+    ) !== null;
+  const effectiveShowThreadPanelControl = showThreadPanelControl && !isBotThread;
+  // END LILBOT-HOOK
   const closeFromPanelByPointer = useRef(false);
   const threadPanelToggle = (
     <Toggle
@@ -97,7 +117,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
       data-panel-layout-controls
     >
-      {showThreadPanelControl ? threadPanelControl : null}
+      {effectiveShowThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
           render={<span className="flex shrink-0" />}
@@ -206,6 +226,21 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
 /** The thread panel toggle on a header whose right side the inline right panel covers. */
 export function ThreadPanelHeaderControl(props: PanelLayoutControlsProps) {
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
+  // BEGIN LILBOT-HOOK: hide-bot-projects
+  const routeParams = useParams({
+    strict: false,
+    select: (params) => ({
+      environmentId: params.environmentId,
+      threadId: params.threadId,
+    }),
+  });
+  const isBotThread =
+    useBotSessionForThread(
+      routeParams.environmentId ? EnvironmentId.make(routeParams.environmentId) : null,
+      routeParams.threadId ? ThreadId.make(routeParams.threadId) : null,
+    ) !== null;
+  if (isBotThread) return null;
+  // END LILBOT-HOOK
   return (
     <div
       className={cn(

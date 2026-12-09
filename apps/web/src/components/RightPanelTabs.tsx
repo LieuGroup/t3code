@@ -662,7 +662,7 @@ function surfaceTitle(
     // BEGIN LILBOT-HOOK: bot-inspector
     case "bot":
       // oxlint-disable-next-line t3code/no-untranslated-copy -- bot platform copy stays English
-      return "Bot";
+      return "Setup";
     // END LILBOT-HOOK
     // BEGIN LILBOT-HOOK: bot-cockpit
     case "bot-cockpit":

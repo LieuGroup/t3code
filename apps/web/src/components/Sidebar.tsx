@@ -275,6 +275,7 @@ import {
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
 // BEGIN LILBOT-HOOK: bots-sidebar
 import { BotsSidebarSection } from "./bots/BotsSidebarSection";
+import { useBotTrackedWorkers } from "./bots/useBotPlatform";
 // END LILBOT-HOOK
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
@@ -1163,8 +1164,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   // BEGIN LILBOT-HOOK: hide-bot-execution-threads
+  const trackedBotWorkers = useBotTrackedWorkers(primaryEnvironmentId);
+  const hiddenBotWorkerKeys = new Set(
+    primaryEnvironmentId === null
+      ? []
+      : (trackedBotWorkers.data?.workers ?? []).map(
+          (worker) => `${primaryEnvironmentId}:${worker.workerThreadId}`,
+        ),
+  );
   const threads = useQuietThreadShells(isSearchingThreads).filter(
-    (thread) => !thread.projectId.startsWith("project:bot:"),
+    (thread) =>
+      !thread.projectId.startsWith("project:bot:") &&
+      !hiddenBotWorkerKeys.has(`${thread.environmentId}:${thread.id}`),
   );
   // END LILBOT-HOOK
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();

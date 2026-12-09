@@ -9,20 +9,30 @@ import {
 
 import { botPlatformEnvironment } from "~/state/botPlatform";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
-import { BotInspectorSection } from "./BotInspectorSection";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 
 const LEVEL_OPTIONS: ReadonlyArray<{
   readonly value: BotAppAccessLevel;
   readonly label: string;
 }> = [
-  { value: "work", label: "Work" },
-  { value: "read", label: "Read" },
   { value: "off", label: "Off" },
+  { value: "read", label: "Read" },
+  { value: "work", label: "Full access" },
 ];
 
-export function BotInspectorAppAccess({
+export function describeAppAccessSummary(bot: BotProfile): string {
+  const access = normalizeBotAppAccess(bot.appAccess);
+  const base =
+    access.level === "off" ? "Isolated" : access.level === "read" ? "Read-only" : "Full access";
+  if (access.level === "off") return base;
+  const extras = [access.browser ? "Browser" : null, access.device ? "Device" : null].filter(
+    (item): item is string => item !== null,
+  );
+  return extras.length === 0 ? base : `${base} · ${extras.join(", ")}`;
+}
+
+export function BotAppAccessControls({
   environmentId,
   bot,
 }: {
@@ -43,44 +53,33 @@ export function BotInspectorAppAccess({
     });
   };
 
-  const summary =
-    access.level === "off"
-      ? "Isolated to bot workspace"
-      : access.level === "read"
-        ? "Read-only across all projects"
-        : "Full access across all projects";
-  const extras =
-    access.level === "off"
-      ? []
-      : [access.browser ? "Browser" : null, access.device ? "Device" : null].filter(
-          (item): item is string => item !== null,
-        );
-
   return (
-    <BotInspectorSection
-      title={"Permissions"}
-      summary={extras.length === 0 ? summary : `${summary} · ${extras.join(", ")}`}
-    >
+    <div className="flex flex-col gap-2" data-slot="bot-app-access-controls">
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center gap-1">
+        <span className="text-xs font-medium text-foreground">App access</span>
+        <ToggleGroup
+          aria-label={"App access"}
+          value={[access.level]}
+          disabled={!canUpdateBot}
+          onValueChange={(next) => {
+            const selected = next[0];
+            if (selected === "off" || selected === "read" || selected === "work") {
+              if (selected !== access.level) saveAccess({ ...access, level: selected });
+            }
+          }}
+        >
           {LEVEL_OPTIONS.map((option) => (
-            <Button
-              key={option.value}
-              size="xs"
-              variant={access.level === option.value ? "secondary" : "outline"}
-              disabled={!canUpdateBot}
-              onClick={() => saveAccess({ ...access, level: option.value })}
-            >
+            <Toggle key={option.value} value={option.value}>
               {option.label}
-            </Button>
+            </Toggle>
           ))}
-        </div>
+        </ToggleGroup>
         <p className="text-xs text-muted-foreground">
           {access.level === "off"
             ? "Isolated to this bot's own workspace."
             : access.level === "read"
-              ? "Can inspect your T3 Code projects and active threads."
-              : "Can inspect and drive T3 Code threads, tasks, worktrees, and schedules."}
+              ? "Can inspect your projects and active threads."
+              : "Can inspect and drive projects, threads, worktrees, and schedules."}
         </p>
       </div>
 
@@ -108,6 +107,6 @@ export function BotInspectorAppAccess({
           </div>
         </div>
       ) : null}
-    </BotInspectorSection>
+    </div>
   );
 }

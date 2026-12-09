@@ -29,7 +29,6 @@ import {
   useMarkBotReadWhenUnread,
   useTrackBotUsage,
 } from "./useBotPlatform";
-import { useResolveBotDecision } from "./useResolveBotDecision";
 
 const COCKPIT_DECISIONS_LIMIT = 100;
 
@@ -54,22 +53,12 @@ function ConnectedBotCockpit({
       input: { botId: bot.id, limit: COCKPIT_DECISIONS_LIMIT },
     }),
   );
-  const policyQuery = useEnvironmentQuery(
-    botPlatformEnvironment.autonomyGetPolicy({ environmentId, input: { botId: bot.id } }),
-  );
 
   const canRunTrigger = useAtomValue(
     botPlatformEnvironment.triggersRunNow.permissionAtom(environmentId),
   );
 
   const decisions = decisionsQuery.data?.decisions ?? [];
-  const { busyDecisionId, resolve: handleResolveDecision } = useResolveBotDecision({
-    environmentId,
-    botId: bot.id,
-    botName: bot.name,
-    targetThreadId,
-    decisions,
-  });
   const runTrigger = useAtomCommand(botPlatformEnvironment.triggersRunNow);
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
@@ -89,7 +78,6 @@ function ConnectedBotCockpit({
   const handleRefresh = () => {
     cockpitQuery.refresh();
     decisionsQuery.refresh();
-    policyQuery.refresh();
     trackUsage(environmentId, {
       category: "cockpit",
       eventType: "cockpit.refreshed",
@@ -177,7 +165,7 @@ function ConnectedBotCockpit({
       toastManager.add({
         type: "warning",
         title: "Daily run cap reached",
-        description: "Raise the max runs per day in Bot details to run more loops today.",
+        description: "Raise the daily run cap in Setup to run more routines today.",
       });
     }
   };
@@ -190,12 +178,7 @@ function ConnectedBotCockpit({
       loading={cockpitQuery.isPending}
       onRefresh={handleRefresh}
       onSendPrompt={(prompt) => void handleSendPrompt(prompt)}
-      onResolveDecision={(input) => void handleResolveDecision(input)}
       {...(canRunTrigger ? { onTriggerRun: (triggerId) => void handleTriggerRun(triggerId) } : {})}
-      busyDecisionId={busyDecisionId}
-      {...(policyQuery.data !== null
-        ? { protectedDomains: policyQuery.data.policy.protectedDomains }
-        : {})}
     />
   );
 }
