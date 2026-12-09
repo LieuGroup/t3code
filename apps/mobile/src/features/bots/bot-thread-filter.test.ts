@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { excludeBotProjects, excludeBotThreads, isBotProjectId } from "./bot-thread-filter";
+import {
+  excludeBotProjects,
+  excludeBotThreads,
+  excludeTrackedBotWorkerThreads,
+  isBotProjectId,
+} from "./bot-thread-filter";
 
 describe("bot thread filter", () => {
   it("recognizes only synthetic bot projects", () => {
@@ -30,5 +35,30 @@ describe("bot thread filter", () => {
     const projects = [{ id: "project-1" }];
     expect(excludeBotThreads(threads)).toBe(threads);
     expect(excludeBotProjects(projects)).toBe(projects);
+  });
+
+  it("drops tracked bot worker threads by scoped key and keeps the rest in order", () => {
+    const threads = [
+      { environmentId: "env-1", id: "a" },
+      { environmentId: "env-1", id: "worker-1" },
+      { environmentId: "env-2", id: "worker-1" },
+      { environmentId: "env-2", id: "b" },
+    ];
+    const hiddenKeys = new Set(["env-1:worker-1", "env-2:worker-1"]);
+    expect(excludeTrackedBotWorkerThreads(threads, hiddenKeys).map((thread) => thread.id)).toEqual([
+      "a",
+      "b",
+    ]);
+  });
+
+  it("keeps a same-id thread on an environment with no tracked worker", () => {
+    const threads = [{ environmentId: "env-2", id: "worker-1" }];
+    const hiddenKeys = new Set(["env-1:worker-1"]);
+    expect(excludeTrackedBotWorkerThreads(threads, hiddenKeys)).toBe(threads);
+  });
+
+  it("returns the same list when no worker keys are hidden", () => {
+    const threads = [{ environmentId: "env-1", id: "a" }];
+    expect(excludeTrackedBotWorkerThreads(threads, new Set())).toBe(threads);
   });
 });

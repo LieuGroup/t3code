@@ -2,6 +2,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { botPlatformSupport } from "@t3tools/client-runtime/state/bot-platform";
+import { selectPendingBotDecisions } from "@t3tools/client-runtime/state/bot-platform-cockpit";
 import {
   type AtomCommandResult,
   executeAtomQuery,
@@ -24,8 +25,9 @@ import {
   type BotTriggerId,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import { useContext, useEffect, useEffectEvent, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useMemo, useState } from "react";
 
+import { useNowMinuteMs } from "../../lib/clock";
 import { botPlatformEnvironment } from "../../state/botPlatform";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -66,6 +68,39 @@ export function useBotRoster(environmentId: EnvironmentId | null) {
     loading: !unavailable && bots.data === null,
     refresh: bots.refresh,
   };
+}
+
+/** Tracked worker threads launched by bots on this environment. */
+export function useBotTrackedWorkers(environmentId: EnvironmentId | null) {
+  const botEnvironmentId = useBotPlatformSupport(environmentId) === true ? environmentId : null;
+  return useEnvironmentQuery(
+    botEnvironmentId === null
+      ? null
+      : botPlatformEnvironment.workersList({ environmentId: botEnvironmentId, input: {} }),
+  );
+}
+
+/** How many approvals each bot waits on, keyed by bot id. */
+export function useBotPendingDecisionCounts(
+  environmentId: EnvironmentId | null,
+): ReadonlyMap<BotId, number> {
+  const botEnvironmentId = useBotPlatformSupport(environmentId) === true ? environmentId : null;
+  const list = useEnvironmentQuery(
+    botEnvironmentId === null
+      ? null
+      : botPlatformEnvironment.decisionsList({
+          environmentId: botEnvironmentId,
+          input: { state: "pending", limit: DECISION_LIST_LIMIT },
+        }),
+  );
+  const nowMs = useNowMinuteMs();
+  return useMemo(() => {
+    const counts = new Map<BotId, number>();
+    for (const decision of selectPendingBotDecisions(list.data?.decisions ?? [], nowMs)) {
+      counts.set(decision.botId, (counts.get(decision.botId) ?? 0) + 1);
+    }
+    return counts;
+  }, [list.data, nowMs]);
 }
 
 export function useBotSessionIndex(environmentId: EnvironmentId | null) {
@@ -184,10 +219,13 @@ export interface BotAutonomyView {
   readonly triggers: ReadonlyArray<BotTrigger>;
   readonly workers: ReadonlyArray<BotTrackedWorker>;
   readonly busyTriggerId: BotTriggerId | null;
+  readonly togglingTriggerId: BotTriggerId | null;
   readonly error: string | null;
   readonly canRunTrigger: boolean;
+  readonly canUpdateTrigger: boolean;
   readonly setPolicy: (patch: Omit<BotAutonomyPolicySetInput, "botId">) => void;
   readonly runTriggerNow: (triggerId: BotTriggerId) => void;
+  readonly setTriggerEnabled: (triggerId: BotTriggerId, enabled: boolean) => void;
 }
 
 /** A bot's operating posture and the loops it runs, with the writes that change them. */
@@ -210,11 +248,19 @@ export function useBotAutonomy(environmentId: EnvironmentId, botId: BotId | null
     COMMAND_OPTIONS,
   );
   const runNowCommand = useAtomCommand(botPlatformEnvironment.triggersRunNow, COMMAND_OPTIONS);
+  const updateTriggerCommand = useAtomCommand(
+    botPlatformEnvironment.triggersUpdate,
+    COMMAND_OPTIONS,
+  );
   const canRunTrigger = useAtomValue(
     botPlatformEnvironment.triggersRunNow.permissionAtom(environmentId),
   );
+  const canUpdateTrigger = useAtomValue(
+    botPlatformEnvironment.triggersUpdate.permissionAtom(environmentId),
+  );
   const [busy, setBusy] = useState(false);
   const [busyTriggerId, setBusyTriggerId] = useState<BotTriggerId | null>(null);
+  const [togglingTriggerId, setTogglingTriggerId] = useState<BotTriggerId | null>(null);
   const [error, setError] = useState<string | null>(null);
   const setPolicy = (patch: Omit<BotAutonomyPolicySetInput, "botId">) => {
     if (botId === null || busy) return;
@@ -234,15 +280,27 @@ export function useBotAutonomy(environmentId: EnvironmentId, botId: BotId | null
       setError(botCommandError(result));
     });
   };
+  const setTriggerEnabled = (triggerId: BotTriggerId, enabled: boolean) => {
+    if (botId === null || togglingTriggerId !== null) return;
+    setTogglingTriggerId(triggerId);
+    setError(null);
+    void updateTriggerCommand({ environmentId, input: { triggerId, enabled } }).then((result) => {
+      setTogglingTriggerId(null);
+      setError(botCommandError(result));
+    });
+  };
   return {
     policy: policy.data?.policy ?? null,
     triggers: triggers.data?.triggers ?? [],
     workers: workers.data?.workers ?? [],
     busyTriggerId,
+    togglingTriggerId,
     error,
     canRunTrigger,
+    canUpdateTrigger,
     setPolicy,
     runTriggerNow,
+    setTriggerEnabled,
   };
 }
 

@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { buildBotRosterView } from "@t3tools/client-runtime/state/bot-platform";
 import type { BotProfile, EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ScrollView, View, type TextInputInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -16,7 +16,12 @@ import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { BotPinnedRow, BotRow } from "./BotRosterItems";
 import { CreateBotSheet } from "./CreateBotSheet";
-import { useBotRoster, useOpenBotConversation } from "./use-bot-platform";
+import {
+  useBotPendingDecisionCounts,
+  useBotRoster,
+  useBotTrackedWorkers,
+  useOpenBotConversation,
+} from "./use-bot-platform";
 
 const MAX_CONTENT_WIDTH = 720;
 
@@ -37,6 +42,16 @@ function EnvironmentRoster(props: {
   readonly onOpen: (environmentId: EnvironmentId, bot: BotProfile) => void;
 }) {
   const roster = useBotRoster(props.environmentId);
+  const pendingCounts = useBotPendingDecisionCounts(props.environmentId);
+  const workers = useBotTrackedWorkers(props.environmentId);
+  const activeWorkerCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const worker of workers.data?.workers ?? []) {
+      if (worker.state !== "running" && worker.state !== "waiting_approval") continue;
+      counts.set(worker.botId, (counts.get(worker.botId) ?? 0) + 1);
+    }
+    return counts;
+  }, [workers.data]);
   const visible = roster.bots.filter((bot) => !bot.hidden && matchesQuery(bot, props.query));
   const view = buildBotRosterView({ bots: visible, sections: roster.sections });
   const open = (bot: BotProfile) => props.onOpen(props.environmentId, bot);
@@ -69,7 +84,12 @@ function EnvironmentRoster(props: {
       {props.label === null ? null : (
         <Text className="px-2 font-t3-medium text-xs text-foreground-muted">{props.label}</Text>
       )}
-      <BotPinnedRow bots={view.pinnedBots} busyBotId={props.busyBotId} onOpen={open} />
+      <BotPinnedRow
+        bots={view.pinnedBots}
+        busyBotId={props.busyBotId}
+        pendingCounts={pendingCounts}
+        onOpen={open}
+      />
       {groups.map((group) => (
         <SettingsSection key={group.key} title={group.title}>
           {group.bots.map((bot, index) => (
@@ -78,6 +98,8 @@ function EnvironmentRoster(props: {
               bot={bot}
               busy={props.busyBotId === bot.id}
               separated={index > 0}
+              pendingCount={pendingCounts.get(bot.id) ?? 0}
+              activeWorkerCount={activeWorkerCounts.get(bot.id) ?? 0}
               onPress={() => open(bot)}
             />
           ))}

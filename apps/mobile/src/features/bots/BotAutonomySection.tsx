@@ -1,32 +1,34 @@
-import { summarizeBotAutonomyPosture } from "@t3tools/client-runtime/state/bot-platform-cockpit";
-import type { BotAutonomyLevel, BotAutonomyPolicy } from "@t3tools/contracts";
+import {
+  DEFAULT_BOT_PROTECTED_DOMAINS,
+  type BotAutonomyLevel,
+  type BotAutonomyPolicy,
+} from "@t3tools/contracts";
+import { useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { AppText as Text } from "../../components/ui/AppText";
+import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { ListToggleRow } from "../../components/ui/ListToggleRow";
-import { SettingsSection } from "../settings/components/SettingsSection";
 
-const LEVEL_OPTIONS: ReadonlyArray<{
-  readonly value: BotAutonomyLevel;
+const MAX_PROTECTED_DOMAIN_CHARS = 64;
+const BASELINE_PROTECTED_DOMAINS = new Set(
+  DEFAULT_BOT_PROTECTED_DOMAINS.map((domain) => domain.trim().toLowerCase()),
+);
+
+const APPROVAL_OPTIONS: ReadonlyArray<{
+  readonly value: "autonomous" | "ask-first";
   readonly label: string;
   readonly detail: string;
 }> = [
   {
-    value: "co-build",
-    label: "Co-Build",
-    detail: "Builds fast and asks before structural choices.",
+    value: "autonomous",
+    label: "Autonomous",
+    detail: "Acts within guardrails; asks before protected or external side effects.",
   },
   {
-    value: "co-pilot",
-    label: "Co-Pilot",
-    detail: "Runs recurring work and proposes changes for approval.",
-  },
-  {
-    value: "autopilot",
-    label: "Autopilot",
-    detail: "Approved classes run end to end inside guardrails.",
+    value: "ask-first",
+    label: "Ask first",
+    detail: "Asks for confirmation before structural or external changes.",
   },
 ];
 
@@ -36,63 +38,155 @@ const LEVEL_OPTIONS: ReadonlyArray<{
  */
 export function BotAutonomySection(props: {
   readonly policy: BotAutonomyPolicy;
-  readonly activeTriggerCount: number;
-  readonly activeWorkerCount: number;
   readonly onSetLevel: (level: BotAutonomyLevel) => void;
-  readonly onSetRequireVerification: (value: boolean) => void;
   readonly onRemoveAutoAllowedClass: (actionClass: string) => void;
+  readonly onRemoveProtectedDomain: (domain: string) => void;
+  readonly onAddProtectedDomain: (domain: string) => void;
 }) {
-  const posture = summarizeBotAutonomyPosture(props.policy);
-  const selected =
-    LEVEL_OPTIONS.find((option) => option.value === posture.level) ?? LEVEL_OPTIONS[0]!;
+  const [addingDomain, setAddingDomain] = useState(false);
+  const [domainDraft, setDomainDraft] = useState("");
+  const approvalMode = props.policy.level === "autopilot" ? "autonomous" : "ask-first";
+  const selected = APPROVAL_OPTIONS.find((option) => option.value === approvalMode)!;
+  const addDomain = () => {
+    const normalized = domainDraft.trim().toLowerCase();
+    if (normalized.length === 0) return;
+    setDomainDraft("");
+    setAddingDomain(false);
+    if (props.policy.protectedDomains.some((entry) => entry.trim().toLowerCase() === normalized)) {
+      return;
+    }
+    props.onAddProtectedDomain(normalized);
+  };
   return (
-    <View className="gap-3">
-      <View className="flex-row gap-2">
-        {LEVEL_OPTIONS.map((option) => (
-          <View key={option.value} className="flex-1">
-            <Button
-              label={option.label}
-              tone={posture.level === option.value ? "primary" : "secondary"}
-              size="compact"
-              onPress={() => props.onSetLevel(option.value)}
-              fullWidth
-            />
-          </View>
-        ))}
-      </View>
-      <Text className="px-1 text-xs text-foreground-muted">{selected.detail}</Text>
-      <SettingsSection
-        footer={"Verification runs tests and a browser or device pass before anything ships."}
-      >
-        <ListToggleRow
-          label={"Verify before ship"}
-          value={posture.requireVerificationBeforeShip}
-          onValueChange={props.onSetRequireVerification}
-        />
-      </SettingsSection>
-      <View className="gap-2 rounded-2xl border border-border-subtle bg-grouped-card p-4">
-        <Text className="text-sm text-foreground">
-          {`Up to ${posture.maxRunsPerDay === 1 ? `${posture.maxRunsPerDay} run` : `${posture.maxRunsPerDay} runs`} a day`}
-        </Text>
-        <Text className="text-xs text-foreground-muted">
-          {`${props.activeTriggerCount === 1 ? `${props.activeTriggerCount} active trigger` : `${props.activeTriggerCount} active triggers`} · ${props.activeWorkerCount === 1 ? `${props.activeWorkerCount} active worker` : `${props.activeWorkerCount} active workers`}`}
-        </Text>
+    <View className="gap-4">
+      <View className="gap-2">
+        <Text className="px-1 font-t3-medium text-xs text-foreground-muted">{"Approvals"}</Text>
+        <View className="flex-row gap-2">
+          {APPROVAL_OPTIONS.map((option) => (
+            <View key={option.value} className="flex-1">
+              <Button
+                label={option.label}
+                tone={approvalMode === option.value ? "primary" : "secondary"}
+                size="compact"
+                onPress={() => {
+                  if (option.value === "autonomous" && props.policy.level !== "autopilot") {
+                    props.onSetLevel("autopilot");
+                  } else if (option.value === "ask-first" && props.policy.level === "autopilot") {
+                    props.onSetLevel("co-build");
+                  }
+                }}
+                fullWidth
+              />
+            </View>
+          ))}
+        </View>
+        <Text className="px-1 text-xs text-foreground-muted">{selected.detail}</Text>
       </View>
       <View className="gap-2">
-        <Text className="px-1 font-t3-medium text-xs text-foreground-muted">
-          {"Auto-allowed classes"}
-        </Text>
-        {props.policy.autoAllowedClasses.length === 0 ? (
-          <Text className="px-1 text-sm text-foreground-muted">
-            {"Nothing is auto-allowed yet."}
+        <View className="flex-row items-center justify-between gap-2 px-1">
+          <Text className="font-t3-medium text-xs text-foreground-muted">
+            {"Protected domains"}
           </Text>
-        ) : (
+          {addingDomain ? null : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={"Add protected domain"}
+              onPress={() => setAddingDomain(true)}
+              className="flex-row items-center gap-1 rounded-full px-2 py-1 active:opacity-70"
+            >
+              <SymbolView
+                name="plus"
+                size={10}
+                tintColorClassName="accent-foreground-muted"
+                type="monochrome"
+              />
+              <Text className="font-t3-medium text-xs text-foreground-muted">{"Add"}</Text>
+            </Pressable>
+          )}
+        </View>
+        <View className="flex-row flex-wrap gap-2">
+          {props.policy.protectedDomains.map((domain) => {
+            const baseline = BASELINE_PROTECTED_DOMAINS.has(domain.trim().toLowerCase());
+            return (
+              <View
+                key={domain}
+                className="flex-row items-center gap-1.5 rounded-full border border-warning-border bg-warning px-3 py-1.5"
+              >
+                {baseline ? (
+                  <SymbolView
+                    name={{ ios: "lock.fill", android: "lock" }}
+                    size={10}
+                    tintColorClassName="accent-warning-foreground"
+                    type="monochrome"
+                  />
+                ) : null}
+                <Text className="text-xs text-warning-foreground">{domain}</Text>
+                {baseline ? null : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${domain} from protected domains`}
+                    onPress={() => props.onRemoveProtectedDomain(domain)}
+                    className="active:opacity-70"
+                  >
+                    <SymbolView
+                      name="xmark.circle.fill"
+                      size={12}
+                      tintColorClassName="accent-warning-foreground"
+                      type="monochrome"
+                    />
+                  </Pressable>
+                )}
+              </View>
+            );
+          })}
+        </View>
+        {addingDomain ? (
+          <View className="flex-row items-center gap-2">
+            <View className="min-w-0 flex-1">
+              <TextInput
+                accessibilityLabel={"Protected domain"}
+                placeholder={"e.g. production, payments"}
+                maxLength={MAX_PROTECTED_DOMAIN_CHARS}
+                value={domainDraft}
+                onChangeText={setDomainDraft}
+                autoFocus
+                onSubmitEditing={addDomain}
+                returnKeyType="done"
+              />
+            </View>
+            <Button
+              label={"Add"}
+              tone="primary"
+              size="compact"
+              disabled={domainDraft.trim().length === 0}
+              onPress={addDomain}
+            />
+            <Button
+              label={"Cancel"}
+              tone="text"
+              size="compact"
+              onPress={() => {
+                setDomainDraft("");
+                setAddingDomain(false);
+              }}
+            />
+          </View>
+        ) : null}
+        <Text className="px-1 text-2xs text-foreground-muted">
+          {"Protected domains always ask first, even on Autopilot."}
+        </Text>
+      </View>
+      {props.policy.autoAllowedClasses.length > 0 ? (
+        <View className="gap-2">
+          <Text className="px-1 font-t3-medium text-xs text-foreground-muted">
+            {"Auto-allowed actions"}
+          </Text>
           <View className="flex-row flex-wrap gap-2">
             {props.policy.autoAllowedClasses.map((actionClass) => (
               <Pressable
                 key={actionClass}
                 accessibilityRole="button"
-                accessibilityLabel={`Stop auto-allowing ${actionClass}`}
+                accessibilityLabel={`Remove ${actionClass} from auto-allowed actions`}
                 onPress={() => props.onRemoveAutoAllowedClass(actionClass)}
                 className="flex-row items-center gap-1.5 rounded-full bg-subtle-strong px-3 py-1.5 active:opacity-70"
               >
@@ -106,26 +200,8 @@ export function BotAutonomySection(props: {
               </Pressable>
             ))}
           </View>
-        )}
-      </View>
-      <View className="gap-2">
-        <Text className="px-1 font-t3-medium text-xs text-foreground-muted">
-          {"Protected domains"}
-        </Text>
-        <View className="flex-row flex-wrap gap-2">
-          {props.policy.protectedDomains.map((domain) => (
-            <View
-              key={domain}
-              className="rounded-full border border-border-subtle bg-grouped-card px-3 py-1.5"
-            >
-              <Text className="text-xs text-foreground-muted">{domain}</Text>
-            </View>
-          ))}
         </View>
-        <Text className="px-1 text-2xs text-foreground-muted">
-          {"Protected domains always ask first, even on Autopilot."}
-        </Text>
-      </View>
+      ) : null}
     </View>
   );
 }

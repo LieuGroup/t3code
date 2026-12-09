@@ -8,8 +8,37 @@ function UnreadDot() {
   return <View className="size-2.5 rounded-full bg-primary" />;
 }
 
-function botAccessibilityLabel(bot: BotProfile) {
-  return [bot.name, bot.isPrimary ? "Primary bot" : null, bot.unread ? "Unread" : null]
+function PendingBadge(props: { readonly count: number }) {
+  return (
+    <View
+      accessibilityLabel={
+        props.count === 1 ? "1 approval waiting" : `${props.count} approvals waiting`
+      }
+      className="rounded-full bg-warning px-1.5 py-0.5"
+    >
+      <Text className="font-t3-medium text-2xs text-warning-foreground">{props.count}</Text>
+    </View>
+  );
+}
+
+function workerSubtitle(activeWorkerCount: number): string | null {
+  if (activeWorkerCount === 0) return null;
+  return activeWorkerCount === 1 ? "1 worker running" : `${activeWorkerCount} workers running`;
+}
+
+function botAccessibilityLabel(bot: BotProfile, pendingCount: number, subtitle: string | null) {
+  return [
+    bot.name,
+    bot.isPrimary ? "Primary bot" : null,
+    pendingCount > 0
+      ? pendingCount === 1
+        ? "1 approval waiting"
+        : `${pendingCount} approvals waiting`
+      : bot.unread
+        ? "Unread"
+        : null,
+    subtitle,
+  ]
     .filter(Boolean)
     .join(", ");
 }
@@ -18,9 +47,10 @@ function botAccessibilityLabel(bot: BotProfile) {
 function BotTile(props: {
   readonly bot: BotProfile;
   readonly busy: boolean;
+  readonly pendingCount: number;
   readonly onPress: () => void;
 }) {
-  const label = botAccessibilityLabel(props.bot);
+  const label = botAccessibilityLabel(props.bot, props.pendingCount, null);
   return (
     <Pressable
       accessibilityRole="button"
@@ -32,7 +62,11 @@ function BotTile(props: {
     >
       <View>
         <BotAvatar avatar={props.bot.avatar} size={48} primary={props.bot.isPrimary} />
-        {props.bot.unread ? (
+        {props.pendingCount > 0 ? (
+          <View className="absolute -left-1 -top-1">
+            <PendingBadge count={props.pendingCount} />
+          </View>
+        ) : props.bot.unread ? (
           <View className="absolute -right-0.5 -top-0.5 rounded-full border-2 border-screen">
             <UnreadDot />
           </View>
@@ -48,6 +82,7 @@ function BotTile(props: {
 export function BotPinnedRow(props: {
   readonly bots: ReadonlyArray<BotProfile>;
   readonly busyBotId: string | null;
+  readonly pendingCounts: ReadonlyMap<string, number>;
   readonly onOpen: (bot: BotProfile) => void;
 }) {
   if (props.bots.length === 0) return null;
@@ -62,6 +97,7 @@ export function BotPinnedRow(props: {
           key={bot.id}
           bot={bot}
           busy={props.busyBotId === bot.id}
+          pendingCount={props.pendingCounts.get(bot.id) ?? 0}
           onPress={() => props.onOpen(bot)}
         />
       ))}
@@ -73,14 +109,17 @@ export function BotRow(props: {
   readonly bot: BotProfile;
   readonly busy: boolean;
   readonly separated: boolean;
+  readonly pendingCount: number;
+  readonly activeWorkerCount: number;
   readonly onPress: () => void;
 }) {
-  const label = botAccessibilityLabel(props.bot);
-  const subtitle = props.bot.description.trim();
+  const workerLabel = workerSubtitle(props.activeWorkerCount);
+  const subtitle = workerLabel ?? props.bot.description.trim();
+  const label = botAccessibilityLabel(props.bot, props.pendingCount, subtitle || null);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={subtitle ? `${label}, ${subtitle}` : label}
+      accessibilityLabel={label}
       accessibilityState={{ busy: props.busy }}
       disabled={props.busy}
       onPress={props.onPress}
@@ -99,7 +138,11 @@ export function BotRow(props: {
           </Text>
         ) : null}
       </View>
-      {props.bot.unread ? <UnreadDot /> : null}
+      {props.pendingCount > 0 ? (
+        <PendingBadge count={props.pendingCount} />
+      ) : props.bot.unread ? (
+        <UnreadDot />
+      ) : null}
     </Pressable>
   );
 }

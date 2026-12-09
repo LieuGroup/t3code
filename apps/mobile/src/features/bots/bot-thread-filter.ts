@@ -20,3 +20,17 @@ export function excludeBotProjects<T extends { readonly id: string }>(
     ? projects.filter((project) => !isBotProjectId(project.id))
     : projects;
 }
+
+/**
+ * Drops threads a bot launched as tracked workers. Keys are `${environmentId}:${threadId}`, the
+ * same scoped key the thread lists use, so a worker on another environment stays visible.
+ */
+export function excludeTrackedBotWorkerThreads<
+  T extends { readonly environmentId: string; readonly id: string },
+>(threads: ReadonlyArray<T>, hiddenKeys: ReadonlySet<string>): ReadonlyArray<T> {
+  if (hiddenKeys.size === 0) return threads;
+  const filtered = threads.filter(
+    (thread) => !hiddenKeys.has(`${thread.environmentId}:${thread.id}`),
+  );
+  return filtered.length === threads.length ? threads : filtered;
+}

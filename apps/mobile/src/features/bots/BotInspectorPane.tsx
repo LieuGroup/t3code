@@ -19,13 +19,13 @@ import { openSettings } from "../settings/settings-navigation";
 import { BotAppAccessSection } from "./BotAppAccessSection";
 import { BotAutonomySection } from "./BotAutonomySection";
 import { BotCockpitPane } from "./BotCockpitPane";
+import { BotDecisionCard } from "./BotDecisionCard";
 import { BotDeleteButton } from "./BotDeleteButton";
 import { BotIdentitySection } from "./BotIdentitySection";
 import { BotMemoryPanel } from "./BotMemoryPanel";
 import { BotServicesPanel } from "./BotServicesPanel";
 import { BotSessionsSection } from "./BotSessionsSection";
 import { BotTriggersSection } from "./BotTriggersSection";
-import { countActiveBotWorkers, countEnabledBotTriggers } from "./bot-cockpit.logic";
 import {
   useBotAutonomy,
   useBotCockpitSnapshot,
@@ -86,7 +86,7 @@ export function BotInspectorPane(props: {
   const closeToChat = closeSheet === null ? undefined : () => closeSheet();
   return (
     <SheetPane surface="screen">
-      <AppBar title={context.bot.name} subtitle={view === "cockpit" ? "Cockpit" : "Bot details"} />
+      <AppBar title={context.bot.name} subtitle={view === "cockpit" ? "Cockpit" : "Setup"} />
       <ScreenContent insetHorizontal>
         <View className="flex-1">
           {/* iOS lays content under the glass bar, so the toggle pads itself clear of it. */}
@@ -95,11 +95,8 @@ export function BotInspectorPane(props: {
               role="tab"
               size="compact"
               options={[
-                { value: "details", label: "Details" },
-                {
-                  value: "cockpit",
-                  label: pending.length === 0 ? "Cockpit" : `Cockpit · ${pending.length}`,
-                },
+                { value: "details", label: "Setup" },
+                { value: "cockpit", label: "Cockpit" },
               ]}
               selected={view}
               onSelect={setView}
@@ -125,22 +122,56 @@ export function BotInspectorPane(props: {
               contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
             >
               <BotIdentitySection environmentId={context.environmentId} bot={context.bot} />
-              <PaneSection title={"Autonomy"}>
+              {pending.length === 0 ? null : (
+                <PaneSection title={"Approvals"}>
+                  <View className="gap-3">
+                    {pending.map((decision) => (
+                      <BotDecisionCard
+                        key={decision.id}
+                        decision={decision}
+                        botName={context.bot.name}
+                        protectedDomains={decisions.protectedDomains}
+                        busy={decisions.busyDecisionId === decision.id}
+                        onResolve={(resolution, note) =>
+                          decisions.resolveDecision(decision, resolution, note)
+                        }
+                      />
+                    ))}
+                  </View>
+                </PaneSection>
+              )}
+              <PaneSection title={"Routines & Webhooks"}>
                 {policy === null ? (
                   autonomy.error === null ? (
                     <Text className="px-1 text-sm text-foreground-muted">
-                      {"Loading autonomy…"}
+                      {"Loading routines…"}
                     </Text>
                   ) : null
                 ) : (
+                  <BotTriggersSection
+                    policy={policy}
+                    triggers={autonomy.triggers}
+                    busyTriggerId={autonomy.busyTriggerId}
+                    togglingTriggerId={autonomy.togglingTriggerId}
+                    canRun={autonomy.canRunTrigger}
+                    canToggle={autonomy.canUpdateTrigger}
+                    onRunNow={autonomy.runTriggerNow}
+                    onToggle={autonomy.setTriggerEnabled}
+                    onSetMaxRunsPerDay={(maxRunsPerDay) => autonomy.setPolicy({ maxRunsPerDay })}
+                  />
+                )}
+                {autonomy.error === null ? null : (
+                  <Text accessibilityRole="alert" className="px-1 text-sm text-danger-foreground">
+                    {autonomy.error}
+                  </Text>
+                )}
+              </PaneSection>
+              <PaneSection title={"Setup & Guardrails"}>
+                <BotAppAccessSection environmentId={context.environmentId} bot={context.bot} />
+                {policy === null ? null : (
                   <BotAutonomySection
                     policy={policy}
-                    activeTriggerCount={countEnabledBotTriggers(autonomy.triggers)}
-                    activeWorkerCount={countActiveBotWorkers(autonomy.workers)}
                     onSetLevel={(level) => autonomy.setPolicy({ level })}
-                    onSetRequireVerification={(requireVerificationBeforeShip) =>
-                      autonomy.setPolicy({ requireVerificationBeforeShip })
-                    }
                     onRemoveAutoAllowedClass={(actionClass) =>
                       autonomy.setPolicy({
                         autoAllowedClasses: policy.autoAllowedClasses.filter(
@@ -148,18 +179,19 @@ export function BotInspectorPane(props: {
                         ),
                       })
                     }
+                    onRemoveProtectedDomain={(domain) =>
+                      autonomy.setPolicy({
+                        protectedDomains: policy.protectedDomains.filter(
+                          (entry) => entry !== domain,
+                        ),
+                      })
+                    }
+                    onAddProtectedDomain={(domain) =>
+                      autonomy.setPolicy({
+                        protectedDomains: [...policy.protectedDomains, domain],
+                      })
+                    }
                   />
-                )}
-                <BotTriggersSection
-                  triggers={autonomy.triggers}
-                  busyTriggerId={autonomy.busyTriggerId}
-                  canRun={autonomy.canRunTrigger}
-                  onRunNow={autonomy.runTriggerNow}
-                />
-                {autonomy.error === null ? null : (
-                  <Text accessibilityRole="alert" className="px-1 text-sm text-danger-foreground">
-                    {autonomy.error}
-                  </Text>
                 )}
               </PaneSection>
               <PaneSection
@@ -202,9 +234,6 @@ export function BotInspectorPane(props: {
                   onOpenSession={openSession}
                   onNewSession={() => afterSheet(props.onNewSession)}
                 />
-              </PaneSection>
-              <PaneSection title={"Permissions"}>
-                <BotAppAccessSection environmentId={context.environmentId} bot={context.bot} />
               </PaneSection>
               <BotDeleteButton
                 environmentId={context.environmentId}

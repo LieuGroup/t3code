@@ -53,7 +53,12 @@ import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmpty
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
 // LILBOT-HOOK: hide-bot-projects
-import { excludeBotProjects, excludeBotThreads } from "../bots/bot-thread-filter";
+import {
+  excludeBotProjects,
+  excludeBotThreads,
+  excludeTrackedBotWorkerThreads,
+} from "../bots/bot-thread-filter";
+import { useBotTrackedWorkers } from "../bots/use-bot-platform";
 
 export function HomeRouteScreen() {
   const gt = useGT();
@@ -78,16 +83,32 @@ export function HomeRouteScreen() {
     visible && !searching && (!layout.usesSplitView || Boolean(nativePrimaryColumn)),
   );
   // BEGIN LILBOT-HOOK: hide-bot-projects
-  const threads = useLaunchingThreads(
-    excludeBotThreads(
-      useAtomValueWhileVisible(
-        searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
-        visible,
+  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
+  const primaryEnvironmentId = workspaceEnvironments[0]?.environmentId ?? null;
+  const trackedBotWorkers = useBotTrackedWorkers(primaryEnvironmentId);
+  const hiddenBotWorkerKeys = useMemo(
+    () =>
+      new Set(
+        primaryEnvironmentId === null
+          ? []
+          : (trackedBotWorkers.data?.workers ?? []).map(
+              (worker) => `${primaryEnvironmentId}:${worker.workerThreadId}`,
+            ),
       ),
+    [primaryEnvironmentId, trackedBotWorkers.data],
+  );
+  const threads = useLaunchingThreads(
+    excludeTrackedBotWorkerThreads(
+      excludeBotThreads(
+        useAtomValueWhileVisible(
+          searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
+          visible,
+        ),
+      ),
+      hiddenBotWorkerKeys,
     ),
   );
   // END LILBOT-HOOK
-  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
   const workspace = useWorkspaceTabControls();
