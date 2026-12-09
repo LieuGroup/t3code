@@ -241,6 +241,8 @@ import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
+// LILBOT-HOOK: bot-thread
+import { BotThreadDecisionCards } from "../bots/BotSessionBanner";
 
 export interface ThreadDetailScreenProps {
   readonly draftMode?: {
@@ -1839,6 +1841,12 @@ function ThreadDetailBody(
                     />
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}
+                      maxHeight={pendingUserInputMaxHeight}
+                    />
+                    {/* LILBOT-HOOK: bot-thread */}
+                    <BotThreadDecisionCards
+                      environmentId={props.environmentId}
+                      threadId={props.selectedThread.id}
                       maxHeight={pendingUserInputMaxHeight}
                     />
                     <ThreadGuestShareBar
