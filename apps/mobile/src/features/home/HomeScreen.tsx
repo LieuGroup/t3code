@@ -902,13 +902,13 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const v2ListHeader = (
     <>
+      {listHeader}
       {/* LILBOT-HOOK: bots-list */}
       <BotsListSection
         searchQuery={props.searchQuery}
         selectedThreadKey={selectedThreadKey}
         pane={sidebarSurface ? "sidebar" : "screen"}
       />
-      {listHeader}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}

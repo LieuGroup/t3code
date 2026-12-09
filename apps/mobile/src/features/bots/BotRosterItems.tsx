@@ -105,7 +105,7 @@ export function BotPinnedRow(props: {
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
-      contentContainerClassName="gap-2.5 px-1"
+      contentContainerClassName={props.pane === "sidebar" ? "gap-2.5 px-2" : "gap-2.5 px-4"}
     >
       {props.bots.map((bot) => (
         <BotTile
@@ -144,9 +144,11 @@ export function BotRow(props: {
       accessibilityState={{ busy: props.busy, selected }}
       disabled={props.busy}
       onPress={props.onPress}
-      className={`min-h-16 flex-row items-center gap-3 px-4 py-2.5 ${
-        selected ? "bg-thread-selected" : "active:bg-subtle"
-      } ${props.separated ? "border-t border-border-subtle" : ""}`}
+      className={`min-h-16 flex-row items-center gap-3 ${
+        sidebarPane ? "mx-1 rounded-xl px-3 py-2" : "px-4 py-2.5"
+      } ${selected ? "bg-thread-selected" : "active:bg-subtle"} ${
+        props.separated && !sidebarPane ? "border-t border-border-subtle" : ""
+      }`}
     >
       <BotAvatar avatar={props.bot.avatar} size={40} primary={props.bot.isPrimary} />
       <View className="min-w-0 flex-1 gap-0.5">
