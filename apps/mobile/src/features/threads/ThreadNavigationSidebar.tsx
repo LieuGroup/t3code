@@ -117,7 +117,7 @@ import {
   excludeBotThreads,
   excludeTrackedBotWorkerThreads,
 } from "../bots/bot-thread-filter";
-import { useBotTrackedWorkers } from "../bots/use-bot-platform";
+import { useHiddenBotWorkerThreadKeys } from "../bots/use-bot-platform";
 import { useThreadSearchHistory } from "../home/useThreadSearchHistory";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useThreadListSelection } from "./ThreadListSelectionBar";
@@ -188,18 +188,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   useThreadListOnScreen(tabActive && props.visible && !searching);
   // BEGIN LILBOT-HOOK: hide-bot-projects
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
-  const primaryEnvironmentId = workspaceEnvironments[0]?.environmentId ?? null;
-  const trackedBotWorkers = useBotTrackedWorkers(primaryEnvironmentId);
-  const hiddenBotWorkerKeys = useMemo(
-    () =>
-      new Set(
-        primaryEnvironmentId === null
-          ? []
-          : (trackedBotWorkers.data?.workers ?? []).map(
-              (worker) => `${primaryEnvironmentId}:${worker.workerThreadId}`,
-            ),
-      ),
-    [primaryEnvironmentId, trackedBotWorkers.data],
+  const hiddenBotWorkerKeys = useHiddenBotWorkerThreadKeys(
+    workspaceEnvironments.map((environment) => environment.environmentId),
   );
   const allThreads = useAtomValueWhileVisible(
     searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,

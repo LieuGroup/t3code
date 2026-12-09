@@ -58,7 +58,7 @@ import {
   excludeBotThreads,
   excludeTrackedBotWorkerThreads,
 } from "../bots/bot-thread-filter";
-import { useBotTrackedWorkers } from "../bots/use-bot-platform";
+import { useHiddenBotWorkerThreadKeys } from "../bots/use-bot-platform";
 
 export function HomeRouteScreen() {
   const gt = useGT();
@@ -84,18 +84,8 @@ export function HomeRouteScreen() {
   );
   // BEGIN LILBOT-HOOK: hide-bot-projects
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
-  const primaryEnvironmentId = workspaceEnvironments[0]?.environmentId ?? null;
-  const trackedBotWorkers = useBotTrackedWorkers(primaryEnvironmentId);
-  const hiddenBotWorkerKeys = useMemo(
-    () =>
-      new Set(
-        primaryEnvironmentId === null
-          ? []
-          : (trackedBotWorkers.data?.workers ?? []).map(
-              (worker) => `${primaryEnvironmentId}:${worker.workerThreadId}`,
-            ),
-      ),
-    [primaryEnvironmentId, trackedBotWorkers.data],
+  const hiddenBotWorkerKeys = useHiddenBotWorkerThreadKeys(
+    workspaceEnvironments.map((environment) => environment.environmentId),
   );
   const threads = useLaunchingThreads(
     excludeTrackedBotWorkerThreads(

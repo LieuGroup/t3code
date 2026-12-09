@@ -1,6 +1,6 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { selectPendingBotDecisions } from "@t3tools/client-runtime/state/bot-platform-cockpit";
-import type { BotSession } from "@t3tools/contracts";
+import { CommandId, MessageId, type BotSession } from "@t3tools/contracts";
 import { use, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -13,7 +13,9 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { SheetPane } from "../../components/ui/SheetPane";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { useNowMinuteMs } from "../../lib/clock";
+import { uuidv4 } from "../../lib/uuid";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { openSettings } from "../settings/settings-navigation";
 import { BotAppAccessSection } from "./BotAppAccessSection";
@@ -84,8 +86,25 @@ export function BotInspectorPane(props: {
         }),
       ),
     );
-  // A sheet covers the chat, so the cockpit's prompt button closes it; a column shows the chat.
-  const closeToChat = closeSheet === null ? undefined : () => closeSheet();
+  const activeThreadId =
+    context.mainSessions.find((session) => session.endedAt === null)?.threadId ??
+    context.session.threadId;
+  const handleCockpitSendPrompt = (prompt?: string) => {
+    const text = prompt?.trim() ?? "";
+    if (text.length > 0) {
+      void enqueueThreadOutboxMessage({
+        environmentId: context.environmentId,
+        threadId: activeThreadId,
+        messageId: MessageId.make(uuidv4()),
+        commandId: CommandId.make(uuidv4()),
+        text,
+        attachments: [],
+        dispatchMode: "queue",
+        createdAt: new Date().toISOString(),
+      });
+    }
+    closeSheet?.();
+  };
   return (
     <SheetPane surface="screen">
       <AppBar title={context.bot.name} subtitle={view === "cockpit" ? "Cockpit" : "Setup"} />
@@ -111,7 +130,10 @@ export function BotInspectorPane(props: {
               decisions={decisions.decisions}
               refreshing={cockpit.loading}
               onRefresh={cockpit.refresh}
-              {...(closeToChat === undefined ? {} : { onSendPrompt: closeToChat })}
+              onSendPrompt={handleCockpitSendPrompt}
+              {...(autonomy.canRunTrigger
+                ? { onTriggerRun: (triggerId) => autonomy.runTriggerNow(triggerId) }
+                : {})}
             />
           ) : (
             <NativeScrollView

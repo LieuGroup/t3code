@@ -10,6 +10,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  BotTriggerId,
   DEFAULT_BOT_PROTECTED_DOMAINS,
   type BotAutonomyPolicy,
   type BotAutonomyPolicySetInput,
@@ -22,15 +23,16 @@ import {
   type BotSession,
   type BotTrackedWorker,
   type BotTrigger,
-  type BotTriggerId,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent, useMemo, useState } from "react";
 
 import { useNowMinuteMs } from "../../lib/clock";
 import { botPlatformEnvironment } from "../../state/botPlatform";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 /** Every session the environment knows, so a thread can be traced to its bot. */
@@ -78,6 +80,31 @@ export function useBotTrackedWorkers(environmentId: EnvironmentId | null) {
       ? null
       : botPlatformEnvironment.workersList({ environmentId: botEnvironmentId, input: {} }),
   );
+}
+
+/** Scoped thread keys (`environmentId:workerThreadId`) for tracked bot workers across environments. */
+export function useHiddenBotWorkerThreadKeys(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+): ReadonlySet<string> {
+  const idsKey = JSON.stringify(environmentIds);
+  const hiddenKeysAtom = useMemo(() => {
+    const ids: readonly EnvironmentId[] = JSON.parse(idsKey);
+    return Atom.make((get) => {
+      const keys = new Set<string>();
+      for (const environmentId of ids) {
+        if (botPlatformSupport(get(serverEnvironment.configValueAtom(environmentId))) !== true) {
+          continue;
+        }
+        const workersResult = get(botPlatformEnvironment.workersList({ environmentId, input: {} }));
+        const listed = AsyncResult.getOrElse(workersResult, () => null);
+        for (const worker of listed?.workers ?? []) {
+          keys.add(`${environmentId}:${worker.workerThreadId}`);
+        }
+      }
+      return keys;
+    });
+  }, [idsKey]);
+  return useAtomValue(hiddenKeysAtom);
 }
 
 /** How many approvals each bot waits on, keyed by bot id. */
@@ -224,7 +251,7 @@ export interface BotAutonomyView {
   readonly canRunTrigger: boolean;
   readonly canUpdateTrigger: boolean;
   readonly setPolicy: (patch: Omit<BotAutonomyPolicySetInput, "botId">) => void;
-  readonly runTriggerNow: (triggerId: BotTriggerId) => void;
+  readonly runTriggerNow: (triggerId?: BotTriggerId | string) => void;
   readonly setTriggerEnabled: (triggerId: BotTriggerId, enabled: boolean) => void;
 }
 
@@ -271,11 +298,16 @@ export function useBotAutonomy(environmentId: EnvironmentId, botId: BotId | null
       setError(botCommandError(result));
     });
   };
-  const runTriggerNow = (triggerId: BotTriggerId) => {
+  const runTriggerNow = (triggerId?: BotTriggerId | string) => {
     if (botId === null || busyTriggerId !== null) return;
-    setBusyTriggerId(triggerId);
+    const trimmed = triggerId?.trim() ?? "";
+    const resolvedId = trimmed.length > 0 ? BotTriggerId.make(trimmed) : undefined;
+    if (resolvedId !== undefined) setBusyTriggerId(resolvedId);
     setError(null);
-    void runNowCommand({ environmentId, input: { botId, triggerId } }).then((result) => {
+    void runNowCommand({
+      environmentId,
+      input: resolvedId === undefined ? { botId } : { botId, triggerId: resolvedId },
+    }).then((result) => {
       setBusyTriggerId(null);
       setError(botCommandError(result));
     });

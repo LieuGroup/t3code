@@ -313,6 +313,8 @@ export function BotCockpitPane(props: {
               originWhitelist={["*"]}
               javaScriptEnabled
               domStorageEnabled={false}
+              allowFileAccess={false}
+              allowUniversalAccessFromFileURLs={false}
               allowsLinkPreview={false}
               setSupportMultipleWindows={false}
               decelerationRate={webViewDecelerationRate}
@@ -320,8 +322,8 @@ export function BotCockpitPane(props: {
               // The cockpit is air-gapped: only its own document may load.
               onShouldStartLoadWithRequest={(request) =>
                 request.url === "about:blank" ||
-                request.url.startsWith("data:") ||
-                request.url.startsWith("file:")
+                request.url === "about:srcdoc" ||
+                request.url.startsWith("data:")
               }
               onLoadStart={() => setReadyKey(null)}
               onLoadEnd={pushState}
