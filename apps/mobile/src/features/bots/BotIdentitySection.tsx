@@ -6,11 +6,10 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import { Button } from "../../components/ui/Button";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { botPlatformEnvironment } from "../../state/botPlatform";
-import { useEnvironmentServerConfig } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { BotAvatar } from "./BotAvatar";
-import { botModelLabel, botModelOptions } from "./bot-engines.logic";
+import { BotModelPicker } from "./BotModelPicker";
 import { botCommandError } from "./use-bot-platform";
 
 const COMMAND_OPTIONS = { reportFailure: false } as const;
@@ -27,11 +26,6 @@ export function BotIdentitySection(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { bot, environmentId } = props;
-  const modelLabel =
-    botModelLabel(
-      bot.modelSelection,
-      botModelOptions(useEnvironmentServerConfig(environmentId)?.providers),
-    ) ?? "Default (Claude Haiku)";
   const report = (result: Parameters<typeof botCommandError>[0]) => {
     setBusy(false);
     setError(botCommandError(result));
@@ -59,13 +53,7 @@ export function BotIdentitySection(props: {
               {bot.description.trim()}
             </Text>
           ) : null}
-          <Text
-            className="text-xs text-foreground-muted"
-            numberOfLines={1}
-            accessibilityLabel={`Model: ${modelLabel}`}
-          >
-            {modelLabel}
-          </Text>
+          <BotModelPicker environmentId={environmentId} bot={bot} />
         </View>
       </View>
       <SettingsSection>
