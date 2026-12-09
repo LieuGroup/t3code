@@ -112,7 +112,12 @@ import { useThreadListScrollAnchor } from "./thread-list-scroll-anchor";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 // LILBOT-HOOK: hide-bot-projects
-import { excludeBotProjects, excludeBotThreads } from "../bots/bot-thread-filter";
+import {
+  excludeBotProjects,
+  excludeBotThreads,
+  excludeTrackedBotWorkerThreads,
+} from "../bots/bot-thread-filter";
+import { useBotTrackedWorkers } from "../bots/use-bot-platform";
 import { useThreadSearchHistory } from "../home/useThreadSearchHistory";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useThreadListSelection } from "./ThreadListSelectionBar";
@@ -182,14 +187,30 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   // list is off screen and catches up meanwhile.
   useThreadListOnScreen(tabActive && props.visible && !searching);
   // BEGIN LILBOT-HOOK: hide-bot-projects
+  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
+  const primaryEnvironmentId = workspaceEnvironments[0]?.environmentId ?? null;
+  const trackedBotWorkers = useBotTrackedWorkers(primaryEnvironmentId);
+  const hiddenBotWorkerKeys = useMemo(
+    () =>
+      new Set(
+        primaryEnvironmentId === null
+          ? []
+          : (trackedBotWorkers.data?.workers ?? []).map(
+              (worker) => `${primaryEnvironmentId}:${worker.workerThreadId}`,
+            ),
+      ),
+    [primaryEnvironmentId, trackedBotWorkers.data],
+  );
   const allThreads = useAtomValueWhileVisible(
     searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
     tabActive,
   );
-  const threads = useMemo(() => excludeBotThreads(allThreads), [allThreads]);
+  const threads = useMemo(
+    () => excludeTrackedBotWorkerThreads(excludeBotThreads(allThreads), hiddenBotWorkerKeys),
+    [allThreads, hiddenBotWorkerKeys],
+  );
   // END LILBOT-HOOK
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
-  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const environmentLabelsById = useSavedEnvironmentLabels();
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const sidebarScrollGesture = useNativeGesture();
