@@ -124,6 +124,7 @@ import {
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
+import { BotsListSection } from "../bots/BotsListSection";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
@@ -845,43 +846,50 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
-          <View
-            className={cn(
-              "flex-1 items-center justify-center px-8",
-              Platform.OS !== "android" && contentBackground,
-            )}
-            style={{
-              paddingBottom:
-                Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
-              paddingTop: emptyTopInset,
-              paddingLeft: 32 + (contentSideInsets?.left ?? 0),
-              paddingRight: 32 + (contentSideInsets?.right ?? 0),
-            }}
-          >
-            <View className="w-full max-w-[430px]">
-              <EmptyState
-                title={emptyState.title}
-                detail={emptyState.detail}
-                actionLabel={emptyState.showsAddEnvironment ? gt`Add environment` : undefined}
-                onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
-                action={
-                  Platform.OS === "android" && emptyState.showsAddEnvironment ? (
-                    <FloatingActionButton
-                      label={gt`Add environment`}
-                      icon="plus"
-                      variant="extended"
-                      tone="primary"
-                      onPress={props.onAddConnection}
-                    />
-                  ) : undefined
-                }
-                variant="plain"
-              />
-              {emptyState.loading ? (
-                <View className="mt-4 items-center">
-                  <AppActivityIndicator colorClassName="accent-icon-muted" />
-                </View>
-              ) : null}
+          <View className="flex-1" style={{ paddingTop: emptyTopInset }}>
+            {/* LILBOT-HOOK: bots-list */}
+            <BotsListSection
+              searchQuery={props.searchQuery}
+              selectedThreadKey={selectedThreadKey}
+              pane={sidebarSurface ? "sidebar" : "screen"}
+            />
+            <View
+              className={cn(
+                "flex-1 items-center justify-center px-8",
+                Platform.OS !== "android" && contentBackground,
+              )}
+              style={{
+                paddingBottom:
+                  Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
+                paddingLeft: 32 + (contentSideInsets?.left ?? 0),
+                paddingRight: 32 + (contentSideInsets?.right ?? 0),
+              }}
+            >
+              <View className="w-full max-w-[430px]">
+                <EmptyState
+                  title={emptyState.title}
+                  detail={emptyState.detail}
+                  actionLabel={emptyState.showsAddEnvironment ? gt`Add environment` : undefined}
+                  onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
+                  action={
+                    Platform.OS === "android" && emptyState.showsAddEnvironment ? (
+                      <FloatingActionButton
+                        label={gt`Add environment`}
+                        icon="plus"
+                        variant="extended"
+                        tone="primary"
+                        onPress={props.onAddConnection}
+                      />
+                    ) : undefined
+                  }
+                  variant="plain"
+                />
+                {emptyState.loading ? (
+                  <View className="mt-4 items-center">
+                    <AppActivityIndicator colorClassName="accent-icon-muted" />
+                  </View>
+                ) : null}
+              </View>
             </View>
           </View>
         </ScreenContent>
@@ -894,6 +902,12 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const v2ListHeader = (
     <>
+      {/* LILBOT-HOOK: bots-list */}
+      <BotsListSection
+        searchQuery={props.searchQuery}
+        selectedThreadKey={selectedThreadKey}
+        pane={sidebarSurface ? "sidebar" : "screen"}
+      />
       {listHeader}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters

@@ -51,13 +51,13 @@ describe("workspace root navigation", () => {
     });
   });
 
-  it("returns from Usage and Bots without losing list state", () => {
+  it("returns from Usage without losing list state", () => {
     let state = workspaceTabsReducer(initialWorkspaceTabsState(), {
       type: "query",
       query: "retained",
       tab: "threads",
     });
-    for (const tab of ["usage", "bots"] as const) {
+    for (const tab of ["usage"] as const) {
       state = workspaceTabsReducer(state, { type: "select", tab });
       expect(state.selectedTab).toBe(tab);
       expect(workspaceTabsReducer(state, { type: "search" })).toBe(state);

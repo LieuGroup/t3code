@@ -83,8 +83,7 @@ function WorkspaceRoot() {
   const renderPane = (tab: WorkspaceTab) =>
     tab === "threads" ? (
       <HomeRouteScreen />
-    ) : // LILBOT-HOOK: bots-tab
-    isSinglePageWorkspaceTab(tab) ? (
+    ) : isSinglePageWorkspaceTab(tab) ? (
       <WorkspacePageFrame width={workspacePageWidth ?? null}>
         <WorkspaceExtraTab tab={tab} />
       </WorkspacePageFrame>

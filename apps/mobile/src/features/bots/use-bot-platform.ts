@@ -24,6 +24,7 @@ import {
   type BotTrackedWorker,
   type BotTrigger,
   type EnvironmentId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent, useMemo, useState } from "react";
@@ -430,8 +431,12 @@ export function botCommandError(result: AtomCommandResult<unknown, unknown>): st
 /**
  * Opens a bot's main conversation: its active session's thread, or a fresh session when it has
  * none yet. `replace` swaps the current thread for the new one, as after "New session".
+ * `showThreadPage` shows that thread the way the caller's list selects one, such as the workspace
+ * detail column, instead of pushing a stack screen.
  */
-export function useOpenBotConversation() {
+export function useOpenBotConversation(
+  showThreadPage?: (environmentId: EnvironmentId, threadId: ThreadId) => void,
+) {
   const navigation = useNavigation();
   const registry = useContext(RegistryContext);
   const startNewSession = useAtomCommand(botPlatformEnvironment.sessionsStartNewSession, {
@@ -444,6 +449,10 @@ export function useOpenBotConversation() {
     reportDefect: false,
   });
   const openThread = (environmentId: EnvironmentId, session: BotSession, replace: boolean) => {
+    if (showThreadPage !== undefined) {
+      showThreadPage(environmentId, session.threadId);
+      return;
+    }
     const params = { environmentId, threadId: session.threadId };
     navigation.dispatch(
       replace ? StackActions.replace("Thread", params) : StackActions.push("Thread", params),

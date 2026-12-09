@@ -57,7 +57,6 @@ export function WorkspaceToolbar(props: {
   // The Settings list takes the selected tab's place, so search follows it.
   const selectedTab = workspace.settingsOpen ? "settings" : workspace.state.selectedTab;
   const tab = workspace.state.tabs[selectedTab];
-  // LILBOT-HOOK: bots-tab
   const searchLabel = m(
     SEARCH_LABELS[isSinglePageWorkspaceTab(selectedTab) ? "threads" : selectedTab],
   );

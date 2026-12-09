@@ -54,8 +54,7 @@ export function AndroidWorkspaceSidebar() {
           renderTab={(tab) =>
             tab === "threads" ? (
               <WorkspaceThreadSidebar />
-            ) : // LILBOT-HOOK: bots-tab
-            isSinglePageWorkspaceTab(tab) ? (
+            ) : isSinglePageWorkspaceTab(tab) ? (
               <View className="flex-1 bg-screen" />
             ) : tab === "issues" ? (
               <WorkspaceTabsContext value={context}>

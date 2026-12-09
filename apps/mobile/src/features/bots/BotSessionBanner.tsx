@@ -10,10 +10,12 @@ import { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { useResolveClassNames } from "uniwind";
 
+import { useComposerBottomInset } from "../../components/ComposerSurface";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useNowMinuteMs } from "../../lib/clock";
 import { botPlatformEnvironment } from "../../state/botPlatform";
 import { useEnvironmentQuery } from "../../state/query";
+import { COMPOSER_COLLAPSED_CHROME } from "../threads/ThreadComposer";
 import { ThreadContextDivider } from "../threads/thread-context-divider";
 import { BotDecisionCard } from "./BotDecisionCard";
 import { BotSignInCard } from "./BotSignInCard";
@@ -65,11 +67,17 @@ export function BotThreadDecisionCards(props: {
   const context = useBotThread(props.environmentId, props.threadId);
   const nowMs = useNowMinuteMs();
   const queue = useBotDecisionQueue(props.environmentId, context?.bot.id ?? null);
+  const composerBottomInset = useComposerBottomInset();
   if (context === null) return null;
   const pending = selectPendingBotDecisions(queue.decisions, nowMs);
   if (pending.length === 0 && queue.error === null) return null;
   return (
-    <View className="mb-3 gap-3">
+    <View
+      className="mb-3 gap-3"
+      // An empty bot feed aligns its footer to the viewport bottom, behind the glass composer,
+      // so the cards reserve the composer's height instead of hiding under it.
+      style={{ paddingBottom: composerBottomInset + COMPOSER_COLLAPSED_CHROME + 8 }}
+    >
       {pending.length === 0 ? null : (
         <View className="flex-row items-center justify-between px-1">
           <Text className="font-t3-bold text-sm text-foreground">{"Waiting on you"}</Text>
@@ -111,7 +119,11 @@ export function BotFeedPlaceholder(props: {
   };
 }) {
   const context = useBotThread(props.environmentId, props.threadId);
+  const nowMs = useNowMinuteMs();
+  const queue = useBotDecisionQueue(props.environmentId, context?.bot.id ?? null);
   if (context === null) return null;
+  // The decision cards own the empty feed's bottom edge, so the invitation would only collide.
+  if (selectPendingBotDecisions(queue.decisions, nowMs).length > 0) return null;
   const { insets } = props;
   const sessionIndex = context.mainSessions.findIndex(
     (session) => session.id === context.session.id,
