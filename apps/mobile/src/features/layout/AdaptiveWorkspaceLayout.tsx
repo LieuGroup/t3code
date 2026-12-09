@@ -413,7 +413,7 @@ function AdaptiveWorkspaceLayoutContent(
     [fileInspectorPreferredWidth, layout, width],
   );
   // BEGIN LILBOT-HOOK: bot-inspector-sheet
-  // A single-page tab (Bots) draws no inspector column even where one fits, so its inspector is a sheet.
+  // A single-page tab draws no inspector column even where one fits, so its inspector is a sheet.
   const hasInspectorColumn =
     fileInspector.supported &&
     (!nativeWorkspace ||
@@ -436,7 +436,7 @@ function AdaptiveWorkspaceLayoutContent(
   const inspectorSheetOpen =
     // LILBOT-HOOK: bot-inspector-sheet
     !hasInspectorColumn &&
-    (!workspacePage || selectedTab === "bots") &&
+    !workspacePage &&
     inspectorSheetRoute !== null &&
     workspaceInspector?.active === true &&
     workspaceInspector.routeKey === inspectorSheetRoute;

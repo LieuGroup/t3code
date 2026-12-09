@@ -121,6 +121,7 @@ import { useHiddenBotWorkerThreadKeys } from "../bots/use-bot-platform";
 import { useThreadSearchHistory } from "../home/useThreadSearchHistory";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useThreadListSelection } from "./ThreadListSelectionBar";
+import { BotsListSection } from "../bots/BotsListSection";
 
 type SidebarListItem =
   | ThreadListV2ListItem
@@ -779,6 +780,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     !catalogState.isLoadingConnections &&
     !catalogState.hasReadyEnvironment &&
     !catalogState.hasConnectingEnvironment;
+  const botsListHeader = (
+    // LILBOT-HOOK: bots-list
+    <BotsListSection
+      searchQuery={props.searchQuery}
+      selectedThreadKey={selectedThreadKey}
+      pane="sidebar"
+    />
+  );
   const listEmpty = (
     <View>
       <Text
@@ -857,6 +866,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={botsListHeader}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>
@@ -920,6 +930,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={botsListHeader}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>

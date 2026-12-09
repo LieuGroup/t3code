@@ -17,18 +17,15 @@ export type WorkspaceTab = NavigationTab;
 export type WorkspaceSearchTab = WorkspaceTab | "settings";
 export type WorkspaceSearchMode = "resting" | "active" | "expanded";
 
-// BEGIN LILBOT-HOOK: bots-tab
 /** Tabs drawn as one page, with no list beside a detail column and no shared search. */
 export function isSinglePageWorkspaceTab(
   tab: WorkspaceTab | "settings",
-): tab is "usage" | "workflows" | "bots" {
-  return tab === "usage" || tab === "workflows" || tab === "bots";
+): tab is "usage" | "workflows" {
+  return tab === "usage" || tab === "workflows";
 }
-// END LILBOT-HOOK
 
 /** Settings, Chats, pull requests and issues pair a list with a detail column; the others are one page. */
 export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
-  // LILBOT-HOOK: bots-tab
   return settingsOpen || !isSinglePageWorkspaceTab(tab);
 }
 
@@ -75,8 +72,6 @@ export function initialWorkspaceTabsState(
       issues: emptyTab(),
       workflows: emptyTab(),
       usage: emptyTab(),
-      // LILBOT-HOOK: bots-tab
-      bots: emptyTab(),
       settings: emptyTab(),
     },
   };
@@ -103,7 +98,6 @@ export function workspaceTabsReducer(
           selectionRevision: state.selectionRevision + 1,
         };
   const tab = action.tab ?? state.selectedTab;
-  // LILBOT-HOOK: bots-tab
   if (isSinglePageWorkspaceTab(tab)) return state;
   const current = state.tabs[tab];
   let next: WorkspaceTabState;
