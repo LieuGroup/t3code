@@ -6,12 +6,11 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { botPlatformEnvironment } from "../../state/botPlatform";
 import { useEnvironmentQuery } from "../../state/query";
-import { SettingsSection } from "../settings/components/SettingsSection";
 import { BotPlaybooksPanel } from "./BotPlaybooksPanel";
 
 /**
- * A bot's playbooks as a settings section: how many it keeps, a button to write another, and the
- * panel that lists, reads, edits, and deletes them.
+ * A bot's playbooks as one inspector section: the header owns the "New playbook" button and the
+ * panel below lists, reads, edits, and deletes them inside its own card.
  */
 export function BotPlaybooksSection(props: {
   readonly environmentId: EnvironmentId;
@@ -26,9 +25,9 @@ export function BotPlaybooksSection(props: {
   );
   const count = list.data?.playbooks.length ?? null;
   return (
-    <SettingsSection
-      title={"Playbooks"}
-      trailing={
+    <View className="gap-3">
+      <View className="flex-row items-center justify-between gap-3">
+        <Text className="px-1 font-t3-bold text-sm text-foreground">{"Playbooks"}</Text>
         <View className="flex-row items-center gap-2">
           {count === null ? null : <Text className="text-xs text-foreground-muted">{count}</Text>}
           <Button
@@ -39,16 +38,13 @@ export function BotPlaybooksSection(props: {
             onPress={() => setCreating(true)}
           />
         </View>
-      }
-    >
-      <View className="p-4">
-        <BotPlaybooksPanel
-          environmentId={props.environmentId}
-          bot={props.bot}
-          creating={creating}
-          onCreatingChange={setCreating}
-        />
       </View>
-    </SettingsSection>
+      <BotPlaybooksPanel
+        environmentId={props.environmentId}
+        bot={props.bot}
+        creating={creating}
+        onCreatingChange={setCreating}
+      />
+    </View>
   );
 }

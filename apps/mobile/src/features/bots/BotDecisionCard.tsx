@@ -125,7 +125,7 @@ export function BotDecisionCard(props: {
             onSubmitEditing={submitTweak}
           />
           <View className="flex-row gap-3">
-            <View className="flex-1">
+            <View className="min-w-0 flex-1">
               <Button
                 label={"Send tweak"}
                 tone="primary"
@@ -135,7 +135,7 @@ export function BotDecisionCard(props: {
                 fullWidth
               />
             </View>
-            <View className="flex-1">
+            <View className="min-w-0 flex-1">
               <Button
                 label={"Cancel"}
                 tone="secondary"
@@ -151,49 +151,53 @@ export function BotDecisionCard(props: {
           </View>
         </View>
       ) : (
-        <View className="flex-row flex-wrap gap-2">
-          <View className="flex-1">
-            <Button
-              label={"Approve"}
-              icon="checkmark.circle"
-              tone="primary"
-              size="compact"
-              disabled={busy}
-              onPress={() => resolve("approve")}
-              fullWidth
-            />
-          </View>
-          {autoAllowAvailable ? (
-            <View className="flex-1">
+        <View className="gap-2">
+          <View className="flex-row gap-2">
+            <View className="min-w-0 flex-1">
               <Button
-                label={"Auto-allow"}
-                tone="secondary"
+                label={"Approve"}
+                icon="checkmark.circle"
+                tone="primary"
                 size="compact"
                 disabled={busy}
-                onPress={() => resolve("approve_auto")}
+                onPress={() => resolve("approve")}
                 fullWidth
               />
             </View>
-          ) : null}
-          <View className="flex-1">
-            <Button
-              label={"Tweak"}
-              tone="secondary"
-              size="compact"
-              disabled={busy}
-              onPress={() => setTweakOpen(true)}
-              fullWidth
-            />
+            {autoAllowAvailable ? (
+              <View className="min-w-0 flex-1">
+                <Button
+                  label={"Auto-allow"}
+                  tone="secondary"
+                  size="compact"
+                  disabled={busy}
+                  onPress={() => resolve("approve_auto")}
+                  fullWidth
+                />
+              </View>
+            ) : null}
           </View>
-          <View className="flex-1">
-            <Button
-              label={"Reject"}
-              tone="secondary"
-              size="compact"
-              disabled={busy}
-              onPress={() => resolve("reject")}
-              fullWidth
-            />
+          <View className="flex-row gap-2">
+            <View className="min-w-0 flex-1">
+              <Button
+                label={"Tweak"}
+                tone="secondary"
+                size="compact"
+                disabled={busy}
+                onPress={() => setTweakOpen(true)}
+                fullWidth
+              />
+            </View>
+            <View className="min-w-0 flex-1">
+              <Button
+                label={"Reject"}
+                tone="secondary"
+                size="compact"
+                disabled={busy}
+                onPress={() => resolve("reject")}
+                fullWidth
+              />
+            </View>
           </View>
         </View>
       )}

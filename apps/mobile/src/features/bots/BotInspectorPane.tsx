@@ -249,9 +249,7 @@ export function BotInspectorPane(props: {
                   threadId={context.session.threadId}
                 />
               </PaneSection>
-              <PaneSection title={"Playbooks"}>
-                <BotPlaybooksSection environmentId={context.environmentId} bot={context.bot} />
-              </PaneSection>
+              <BotPlaybooksSection environmentId={context.environmentId} bot={context.bot} />
               <PaneSection title={"Sessions"}>
                 <BotSessionsSection
                   context={context}
