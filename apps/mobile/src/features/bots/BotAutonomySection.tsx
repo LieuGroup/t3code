@@ -173,7 +173,7 @@ export function BotAutonomySection(props: {
           </View>
         ) : null}
         <Text className="px-1 text-2xs text-foreground-muted">
-          {"Protected domains always ask first, even on Autopilot."}
+          {"Protected domains always ask first, even when set to Autonomous."}
         </Text>
       </View>
       {props.policy.autoAllowedClasses.length > 0 ? (
