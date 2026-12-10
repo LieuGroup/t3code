@@ -148,27 +148,32 @@ describe("selectPendingBotDecisions", () => {
 });
 
 describe("isActionClassProtected", () => {
-  it("matches protected domains as whole segments, case-insensitively", () => {
+  it("matches the default spend-only domains as whole segments, case-insensitively", () => {
     expect(isActionClassProtected("billing.update")).toBe(true);
     expect(isActionClassProtected("Billing")).toBe(true);
-    expect(isActionClassProtected("auth-rotate")).toBe(true);
-    expect(isActionClassProtected("credentials.write")).toBe(true);
+    expect(isActionClassProtected("payment-charge")).toBe(true);
+    expect(isActionClassProtected("spend.increase")).toBe(true);
     expect(isActionClassProtected("billingAddress")).toBe(true);
-    expect(isActionClassProtected("rotate.auth.tokens")).toBe(true);
+    expect(isActionClassProtected("maxSpendCap")).toBe(true);
   });
 
-  it("leaves unrelated classes alone", () => {
+  it("leaves unrelated and non-spend classes alone", () => {
     expect(isActionClassProtected("ui-copy-tweak")).toBe(false);
     expect(isActionClassProtected("authorBio")).toBe(false);
+    expect(isActionClassProtected("auth-rotate")).toBe(false);
+    expect(isActionClassProtected("credentials.write")).toBe(false);
     expect(isActionClassProtected("")).toBe(false);
   });
 
-  it("honours custom and multi-segment domains", () => {
-    expect(isActionClassProtected("billing.update", ["spend"])).toBe(false);
-    expect(isActionClassProtected("spend.increase", ["spend"])).toBe(true);
+  it("honours custom and multi-segment domains on top of the default floor", () => {
+    expect(isActionClassProtected("deploy.prod", ["deploy"])).toBe(true);
     expect(isActionClassProtected("auth.credentials.rotate", ["auth.credentials"])).toBe(true);
     expect(isActionClassProtected("auth.rotate", ["auth.credentials"])).toBe(false);
-    expect(isActionClassProtected("billing.update", [])).toBe(false);
+  });
+
+  it("always enforces the default domains as a floor", () => {
+    expect(isActionClassProtected("billing.update", ["deploy"])).toBe(true);
+    expect(isActionClassProtected("billing.update", [])).toBe(true);
   });
 });
 
