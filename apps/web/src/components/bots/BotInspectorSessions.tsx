@@ -21,7 +21,7 @@ const SESSION_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
 
 function formatSessionLabel(session: BotSession): string {
   if (session.title && session.title.trim().length > 0) return session.title;
-  if (session.kind === "side") return "Routine";
+  if (session.kind === "side") return "Routine run";
   if (session.endedAt === null) return "Current session";
   const startedMs = Date.parse(session.startedAt);
   if (Number.isFinite(startedMs)) {
@@ -106,6 +106,16 @@ export function BotInspectorSessions({
       input: { botId: bot.id, includeEnded: true, limit: RECENT_SESSION_LIMIT },
     }),
   );
+  // Tickets live in Crew; History keeps Main sessions and routine runs only.
+  const tickets = useEnvironmentQuery(
+    botPlatformEnvironment.ticketsList({
+      environmentId,
+      input: { botId: bot.id, includeClosed: true },
+    }),
+  );
+  const ticketThreadIds = new Set<string>(
+    (tickets.data?.tickets ?? []).map((ticket) => ticket.threadId),
+  );
   const hits = useEnvironmentQuery(
     query.length === 0
       ? null
@@ -115,12 +125,14 @@ export function BotInspectorSessions({
         }),
   );
 
-  const orderedSessions = sortSessionsForInspector(sessions.data?.sessions ?? []);
-  const count = sessions.data?.sessions.length ?? 0;
+  const orderedSessions = sortSessionsForInspector(sessions.data?.sessions ?? []).filter(
+    (session) => !ticketThreadIds.has(session.threadId),
+  );
+  const count = orderedSessions.length;
 
   return (
     <BotInspectorSection
-      title={"Sessions & history"}
+      title={"History"}
       summary={count === 0 ? "No sessions" : count === 1 ? "1 session" : `${count} sessions`}
     >
       <div className="flex flex-col gap-2">
@@ -149,16 +161,18 @@ export function BotInspectorSessions({
             </p>
           ) : (
             <ul className="flex flex-col">
-              {hits.data.hits.map((hit) => (
-                <SessionButton
-                  key={`${hit.session.id}:${hit.occurredAt ?? ""}:${hit.excerpt}`}
-                  session={hit.session}
-                  current={hit.session.threadId === threadId}
-                  nowMs={nowMs}
-                  excerpt={hit.excerpt}
-                  onOpen={() => void openThread(environmentId, hit.session.threadId)}
-                />
-              ))}
+              {hits.data.hits
+                .filter((hit) => !ticketThreadIds.has(hit.session.threadId))
+                .map((hit) => (
+                  <SessionButton
+                    key={`${hit.session.id}:${hit.occurredAt ?? ""}:${hit.excerpt}`}
+                    session={hit.session}
+                    current={hit.session.threadId === threadId}
+                    nowMs={nowMs}
+                    excerpt={hit.excerpt}
+                    onOpen={() => void openThread(environmentId, hit.session.threadId)}
+                  />
+                ))}
             </ul>
           )
         ) : (

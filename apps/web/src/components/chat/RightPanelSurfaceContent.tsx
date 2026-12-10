@@ -43,9 +43,9 @@ const BotInspectorPanel = lazy(() =>
   import("../bots/BotInspectorPanel").then((module) => ({ default: module.BotInspectorPanel })),
 );
 // END LILBOT-HOOK
-// BEGIN LILBOT-HOOK: bot-cockpit
-const BotCockpitSurface = lazy(() =>
-  import("../bots/BotCockpitSurface").then((module) => ({ default: module.BotCockpitSurface })),
+// BEGIN LILBOT-HOOK: bot-crew
+const BotCrewPanel = lazy(() =>
+  import("../bots/BotCrewPanel").then((module) => ({ default: module.BotCrewPanel })),
 );
 // END LILBOT-HOOK
 
@@ -278,11 +278,11 @@ export function RightPanelSurfaceContent(props: {
         </Suspense>
       );
     // END LILBOT-HOOK
-    // BEGIN LILBOT-HOOK: bot-cockpit
-    case "bot-cockpit":
+    // BEGIN LILBOT-HOOK: bot-crew
+    case "bot-crew":
       return (
         <Suspense fallback={null}>
-          <BotCockpitSurface threadRef={threadRef} />
+          <BotCrewPanel threadRef={threadRef} />
         </Suspense>
       );
     // END LILBOT-HOOK

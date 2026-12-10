@@ -37,8 +37,8 @@ const RIGHT_PANEL_KINDS = [
   // BEGIN LILBOT-HOOK: bot-inspector
   "bot",
   // END LILBOT-HOOK
-  // BEGIN LILBOT-HOOK: bot-cockpit
-  "bot-cockpit",
+  // BEGIN LILBOT-HOOK: bot-crew
+  "bot-crew",
   // END LILBOT-HOOK
   "workflow-run",
 ] as const;
@@ -103,8 +103,8 @@ export type RightPanelSurface =
   // BEGIN LILBOT-HOOK: bot-inspector
   | { id: "bot"; kind: "bot" }
   // END LILBOT-HOOK
-  // BEGIN LILBOT-HOOK: bot-cockpit
-  | { id: "bot-cockpit"; kind: "bot-cockpit" }
+  // BEGIN LILBOT-HOOK: bot-crew
+  | { id: "bot-crew"; kind: "bot-crew" }
   // END LILBOT-HOOK
   | { id: "subagents"; kind: "subagents" }
   /**
@@ -157,7 +157,10 @@ export function decodeThreadSurface(surface: object): ThreadSurface | null {
 }
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 17;
+// BEGIN LILBOT-HOOK: bot-crew
+// Bumped from 17 so stored `bot-cockpit` surfaces migrate to `bot-crew`.
+const RIGHT_PANEL_STORAGE_VERSION = 18;
+// END LILBOT-HOOK
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -374,9 +377,9 @@ const singletonSurface = (
     case "bot":
       return { id: "bot", kind };
     // END LILBOT-HOOK
-    // BEGIN LILBOT-HOOK: bot-cockpit
-    case "bot-cockpit":
-      return { id: "bot-cockpit", kind };
+    // BEGIN LILBOT-HOOK: bot-crew
+    case "bot-crew":
+      return { id: "bot-crew", kind };
     // END LILBOT-HOOK
   }
 };
@@ -784,6 +787,13 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                       const decoded = decodeThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
                     }
+                    // BEGIN LILBOT-HOOK: bot-crew
+                    // The Cockpit surface became Crew; migrate saved tabs instead of dropping them.
+                    if (kind === "bot-cockpit") {
+                      renamedSurfaceIds.set(surface.id ?? "bot-cockpit", "bot-crew");
+                      return [{ id: "bot-crew", kind: "bot-crew" }];
+                    }
+                    // END LILBOT-HOOK
                     // Also drops kinds this build does not know, such as one a newer build saved.
                     if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
                     if (surface.kind === "linked-thread") {

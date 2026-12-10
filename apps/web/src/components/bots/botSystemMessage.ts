@@ -6,6 +6,9 @@ export interface BotSystemEventPresentation {
 const WORKER_LINE_PATTERN = /^-\s*\[([^\]]+)\]\s*(.+?)(?:\s*\(threadId:\s*[^)]+\))?(?::\s*.*)?$/;
 const DECISION_HEADER_PATTERN = /^\[Decision resolved:\s*(.+?)\]$/;
 const ROUTINE_HEADER_PATTERN = /^\[Routine update(?::\s*(.+?))?\](?:\s*\(threadId:\s*[^)]+\))?$/;
+const INTERNAL_TICKET_PATTERN = /^\[Internal Ticket #(\d+):\s*(.+?)\]$/;
+const TICKET_NOTIFICATION_PATTERN = /^\[Ticket #(\d+)\s+([^\]]+)\]\s*(.*)$/;
+const CIRCUIT_BREAKER_PATTERN = /^\[Loop circuit breaker:\s*(.+?)\]$/;
 
 /**
  * Recognizes server-injected bot platform wakeups (`[Worker update]`, `[Decision resolved: ...]`,
@@ -53,6 +56,32 @@ export function parseBotSystemEventMessage(text: string): BotSystemEventPresenta
     return {
       label: triggerName ? `Routine · ${triggerName}` : "Routine update",
       summary: body,
+    };
+  }
+
+  const internalTicketMatch = INTERNAL_TICKET_PATTERN.exec(first);
+  if (internalTicketMatch !== null) {
+    const number = internalTicketMatch[1];
+    const title = internalTicketMatch[2]?.trim() ?? "Ticket";
+    return { label: `Ticket #${number}`, summary: title };
+  }
+
+  const ticketNotificationMatch = TICKET_NOTIFICATION_PATTERN.exec(first);
+  if (ticketNotificationMatch !== null) {
+    const number = ticketNotificationMatch[1];
+    const status = ticketNotificationMatch[2]?.trim() ?? "update";
+    const detail = ticketNotificationMatch[3]?.trim() ?? "";
+    return {
+      label: `Ticket #${number}`,
+      summary: detail.length > 0 ? detail : status,
+    };
+  }
+
+  const circuitBreakerMatch = CIRCUIT_BREAKER_PATTERN.exec(first);
+  if (circuitBreakerMatch !== null) {
+    return {
+      label: "Schedule paused",
+      summary: circuitBreakerMatch[1]?.trim() ?? "Trigger auto-paused",
     };
   }
 

@@ -9,6 +9,8 @@ import {
 import type {
   BotId,
   BotProfile,
+  BotTicket,
+  BotTicketId,
   BotUsageRecordItem as UsageRecordItem,
   EnvironmentId,
   ThreadId,
@@ -31,6 +33,7 @@ const BOT_SESSION_LOOKUP_LIMIT = 200;
 const BOT_PENDING_DECISIONS_LOOKUP_LIMIT = 50;
 
 const inFlightMarkReadKeys = new Set<string>();
+const inFlightTicketMarkReadKeys = new Set<string>();
 
 type ClientUsageEvent = Omit<UsageRecordItem, "surface" | "occurredAt">;
 
@@ -119,6 +122,58 @@ export function useBotPendingDecisions(environmentId: EnvironmentId | null) {
         })
       : null,
   );
+}
+
+/**
+ * Tickets for one bot, or every bot when `botId` is null. Closed tickets are opt-in so the
+ * sidebar and chat header stay cheap.
+ */
+export function useBotTickets(
+  environmentId: EnvironmentId | null,
+  botId: BotId | null = null,
+  options: { readonly includeClosed?: boolean } = {},
+) {
+  const supported = useBotPlatformSupport(environmentId) === true;
+  return useEnvironmentQuery(
+    environmentId !== null && supported
+      ? botPlatformEnvironment.ticketsList({
+          environmentId,
+          input: {
+            ...(botId !== null ? { botId } : {}),
+            ...(options.includeClosed === true ? { includeClosed: true } : {}),
+          },
+        })
+      : null,
+  );
+}
+
+/** Clears a ticket's unread indicator once the user opens its thread. */
+export function useMarkBotTicketReadWhenUnread(
+  environmentId: EnvironmentId,
+  ticket: Pick<BotTicket, "id" | "unread"> | null,
+) {
+  const canMarkRead = useAtomValue(
+    botPlatformEnvironment.ticketsMarkRead.permissionAtom(environmentId),
+  );
+  const markRead = useAtomCommand(botPlatformEnvironment.ticketsMarkRead, {
+    reportFailure: false,
+  });
+  const ticketId = ticket?.id ?? null;
+  const unread = ticket?.unread === true;
+  const markReadStable = useStableCallback((id: BotTicketId) => {
+    const key = `${environmentId}:${id}`;
+    if (inFlightTicketMarkReadKeys.has(key)) return;
+    inFlightTicketMarkReadKeys.add(key);
+    void markRead({ environmentId, input: { ticketId: id } }).finally(() => {
+      inFlightTicketMarkReadKeys.delete(key);
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears server-side ticket unread state when viewing an unread ticket thread
+  useEffect(() => {
+    if (ticketId === null || !unread || !canMarkRead) return;
+    markReadStable(ticketId);
+  }, [ticketId, unread, canMarkRead, markReadStable]);
 }
 
 /** The bot and session behind a thread, or null for an ordinary thread or a server without bots. */

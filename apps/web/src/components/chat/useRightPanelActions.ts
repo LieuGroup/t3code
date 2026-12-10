@@ -268,6 +268,17 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       closePreviewPanel();
       return;
     }
+    // BEGIN LILBOT-HOOK: bot-crew
+    // A bot thread opens its Crew first instead of an empty diff panel.
+    const botThreadSurfaces =
+      useRightPanelStore.getState().byThreadKey[scopedThreadKey(activeThreadRef)]?.surfaces ?? [];
+    if (activeProject?.id.startsWith("project:bot:") && botThreadSurfaces.length === 0) {
+      useRightPanelStore.getState().open(activeThreadRef, "bot-crew");
+      dockFloatingPreviewInPanel(activeThreadRef);
+      focusActivePanelTerminal(activeThreadRef);
+      return;
+    }
+    // END LILBOT-HOOK
     useRightPanelStore.getState().toggleVisibility(activeThreadRef);
     dockFloatingPreviewInPanel(activeThreadRef);
     focusActivePanelTerminal(activeThreadRef);
