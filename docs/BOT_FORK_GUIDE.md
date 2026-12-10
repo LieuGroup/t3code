@@ -80,6 +80,8 @@ Agents may only touch upstream files at thin, explicit hook points that call int
 5. `apps/web` / `apps/mobile` — mount bot roster, memory, session, service, and Sign-in Card UI at narrow composition points.
 6. `apps/server/src/relay/AgentAwarenessRelay.ts` — `LILBOT-HOOK: bot-decision-awareness` forwards pending Decision Cards to Mobile Push without changing upstream relay behavior.
 7. `apps/mobile/app.config.ts` — `LILBOT-HOOK: lilbot-ios-release` toggles the standalone LilBot TestFlight iOS config behind `LILBOT_IOS_RELEASE=1`.
+8. `packages/shared/src/cliRelease.ts` — `LILBOT-HOOK: fork-release-repository` points `CLI_RELEASE_REPOSITORY` at `LieuGroup/t3code`, so every native update check (server CLI, Mobile, Desktop feed) reads the fork's releases.
+9. `apps/web/src/components/settings/ConnectionsSettings.tsx` — `LILBOT-HOOK: web-server-update-check` (import + `Version` row control) swaps the static version label for `WebServerUpdateCheckControl` when a browser talks to a server that can update itself. Web served by its own server never sees a client/server version mismatch, so this row is the only browser path into the native self-update flow. The component and its `findWebServerUpdate` helper live in fork-owned `apps/web/src/components/bots/`.
 
 If a task appears to require editing more than 10 lines in an upstream file, extract the logic into `packages/bot-core` and leave a 1–3 line call site in the upstream file. Every upstream edit must be wrapped in clearly marked comments:
 
@@ -122,18 +124,25 @@ Never run a bare `vp lint` or `vp run lint`: a full-repo lint with JS plugins ha
 
 ## 3. Fork CI Baseline (Post-PR #1)
 
-PR #1 already removed the 28 upstream-only workflow files. `.github/workflows/` now intentionally contains only `ci.yml`; do not recreate the removed upstream release, mobile EAS, relay deploy, OSS governance, or niche telemetry workflows during ordinary feature work.
+PR #1 already removed the 28 upstream-only workflow files. `.github/workflows/` now intentionally contains only two fork-owned workflows — `ci.yml` and `lilbot-release.yml` — plus `README.md`; do not recreate the removed upstream release, mobile EAS, relay deploy, OSS governance, or niche telemetry workflows during ordinary feature work.
 
 The remaining `ci.yml` is fork-owned, lean, and strictly LilBot-scoped (triggered on `pull_request` and `workflow_dispatch` — never burning minutes on routine `push: main` or doc-only changes):
 
-- `workflow-guard` fails if any workflow other than `ci.yml` reappears.
+- `workflow-guard` fails if any workflow other than `ci.yml` or `lilbot-release.yml` reappears.
 - `changes` uses inline `git diff --name-only` path detection in the workflow itself (no `dorny/paths-filter`).
 - `bot-core` lints, typechecks, and tests `packages/bot-*` and `packages/contracts/src/botPlatform.ts`.
 - `server-bot-check` runs type-aware lint/type-check on `apps/server/src/botPlatform` + touched server files, runs `src/botPlatform` + **only** touched `orchestration-v2` hook test files (not all 125 upstream orchestration tests), and builds `apps/server` (`vp run build:bundle`).
 - `web-bot-check` and `mobile-bot-check` run `vp lint --type-aware --type-check --threads=2` on LilBot UI surfaces (`apps/web/src/components/bots` + touched web files, `apps/mobile/src/features/bots`) rather than linting or rebuilding all of upstream `apps/web`.
 - Jobs run on standard GitHub `ubuntu-24.04` runners, not Blacksmith runners.
 
-When merging `upstream/main`, Git may try to re-add or conflict on `.github/workflows/`. During upstream syncs, delete any re-added upstream workflow files (or `git checkout --ours .github/workflows/` when appropriate) before committing the merge. The `workflow-guard` job is the backstop, not the primary cleanup mechanism.
+`lilbot-release.yml` is the fork's release pipeline and the source of every native update:
+
+- `push: main` (ignoring `docs/**`, `**.md`, `.agents/**`) builds a `nightly` prerelease for that commit; `workflow_dispatch` takes `channel` (`nightly` | `stable`) and, for `stable`, an exact `X.Y.Z` `version`.
+- One `linux-x64` job builds the Web bundle, the server bundle, the Node SEA executable, and the Rust `t3-resource-monitor`, packages the CLI archive, smoke-tests it, writes `SHA256SUMS`, and publishes with `gh release create` (`--prerelease --latest=false` for nightlies, `--latest` for stable).
+- Nightly releases beyond the newest 15 are pruned; only prerelease tags matching `^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.` are ever deleted.
+- `packages/shared/src/cliRelease.ts` (`LILBOT-HOOK: fork-release-repository`) makes the app read these releases instead of upstream's, so the workflow and the hook must always land together.
+
+When merging `upstream/main`, Git may try to re-add or conflict on `.github/workflows/`. During upstream syncs, delete any re-added upstream workflow files (or `git checkout --ours .github/workflows/ci.yml .github/workflows/lilbot-release.yml` when appropriate) before committing the merge. The `workflow-guard` job is the backstop, not the primary cleanup mechanism.
 
 ---
 

@@ -47,6 +47,9 @@ import { useAccessEnvironment } from "./useAccessEnvironment";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { ManagedByOrganization } from "../ManagedPolicy";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
+// BEGIN LILBOT-HOOK: web-server-update-check
+import { WebServerVersionControl } from "../bots/WebServerUpdateCheckControl";
+// END LILBOT-HOOK
 import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
@@ -1418,7 +1421,14 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                       }
                     />
                   ) : primaryServerUpdateState.status === "idle" && primaryServerConfig ? (
-                    <LocalVersionStatusLabel />
+                    // BEGIN LILBOT-HOOK: web-server-update-check
+                    <WebServerVersionControl
+                      environmentId={primaryEnvironmentId}
+                      environmentLabel={primaryEnvironment?.label ?? null}
+                      serverConfig={primaryServerConfig}
+                      nativeDesktop={desktopBridge !== undefined}
+                      fallback={<LocalVersionStatusLabel />}
+                    /> // END LILBOT-HOOK
                   ) : undefined
                 }
               />

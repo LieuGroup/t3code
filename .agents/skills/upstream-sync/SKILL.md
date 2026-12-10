@@ -43,12 +43,13 @@ Resolve conflicts strictly in this order:
    git checkout --theirs apps/web/src/i18n/translations/ apps/mobile/src/i18n/translations/
    ```
 2. **GitHub workflows (`.github/workflows/`):**
-   Keep ONLY fork `ci.yml` and `README.md` so `workflow-guard` passes:
+   Keep ONLY the fork's `ci.yml`, `lilbot-release.yml`, and `README.md` so `workflow-guard` passes:
    ```bash
-   git checkout --ours .github/workflows/ci.yml
-   # Remove any upstream-added or modified workflow files other than ci.yml / README.md
-   find .github/workflows -maxdepth 1 -type f -name '*.yml' ! -name 'ci.yml' -exec git rm -f {} +
+   git checkout --ours .github/workflows/ci.yml .github/workflows/lilbot-release.yml
+   # Remove any upstream-added or modified workflow files other than ci.yml / lilbot-release.yml / README.md
+   find .github/workflows -maxdepth 1 -type f -name '*.yml' ! -name 'ci.yml' ! -name 'lilbot-release.yml' -exec git rm -f {} +
    ```
+   `lilbot-release.yml` publishes the `LieuGroup/t3code` releases that native self-update reads, so losing it silently breaks every update path.
 3. **Lockfile (`pnpm-lock.yaml`):**
    Take upstream (`git checkout --theirs pnpm-lock.yaml`), resolve `package.json` conflicts keeping `@t3tools/bot-core`, then run `./node_modules/.bin/vp i`.
 4. **Files outside `LILBOT-HOOK`, `packages/bot-*`, `apps/server/src/botPlatform`, and fork docs:**
@@ -58,6 +59,8 @@ Resolve conflicts strictly in this order:
    - `apps/server/src/orchestration-v2/ThreadManagementService.ts`: keep `consumePendingFreshContext` AFTER `archivedAt` / `schemaProblem` checks, and feed `effectiveFreshContext` into `startsNewTurn` and `mode` so bot fresh sends at `mode: "auto"` queue behind active runs instead of steering.
    - `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`: preserve `T3_BOT_STRICT_MCP_CONFIG` prompt gating and `McpProviderSession.withAgentDeviceEnvironment(...)`.
    - `apps/web` & `apps/mobile`: keep `"bot"` / `"bot-cockpit"` right-panel surfaces (lazy-loaded in `RightPanelSurfaceContent.tsx`), keep `botTimelineDecisions` in `MessagesTimeline.tsx` `listExtraData`, keep `hide-bot-projects` filters, and keep any inline bot labels in upstream files as English strings with `// oxlint-disable-next-line t3code/no-untranslated-copy -- bot platform copy stays English`.
+   - `packages/shared/src/cliRelease.ts`: keep `LILBOT-HOOK: fork-release-repository` pointing `CLI_RELEASE_REPOSITORY` at `LieuGroup/t3code`; upstream's `pingdotgg/t3code` publishes no fork builds.
+   - `apps/web/src/components/settings/ConnectionsSettings.tsx`: keep both `LILBOT-HOOK: web-server-update-check` blocks (the import and the `Version` row control) so a browser served by its own server can still reach the native self-update flow.
 6. Confirm zero conflict markers remain:
    ```bash
    git grep -n "^<<<<<<< \|^>>>>>>> " -- ':!*.md'

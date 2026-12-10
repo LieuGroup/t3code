@@ -1,0 +1,213 @@
+name: LilBot Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - ".agents/**"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel (nightly = commit build on main, stable = semver release)"
+        required: true
+        default: "nightly"
+        type: choice
+        options:
+          - nightly
+          - stable
+      version:
+        description: "Exact X.Y.Z version (required only when channel is stable)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+# Nightly runs on main serialize behind one group so two commits cannot publish out of order.
+# A manual dispatch gets its own group, so a stable release never waits on, or is canceled by, a
+# nightly. Only a superseded nightly push is canceled.
+concurrency:
+  group: lilbot-release-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+jobs:
+  release_linux_x64:
+    name: Build & publish linux-x64 release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa1551a30e30af803 # v6.1.0
+        with:
+          # The vendored upstream mirrors are large and nothing here reads them.
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      # A stable dispatch names its version; everything else is a nightly derived from the commit.
+      - id: meta
+        name: Resolve release version
+        shell: bash
+        env:
+          DISPATCH_CHANNEL: ${{ inputs.channel }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          channel="${DISPATCH_CHANNEL:-nightly}"
+          if [[ "$channel" == "stable" ]]; then
+            version="${DISPATCH_VERSION:-}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "A stable release needs an exact X.Y.Z version, got '${version}'." >&2
+              exit 1
+            fi
+            {
+              echo "version=$version"
+              echo "tag=v$version"
+              echo "name=LilBot $version"
+              echo "is_prerelease=false"
+              echo "make_latest=true"
+              echo "channel=stable"
+            } >> "$GITHUB_OUTPUT"
+          else
+            node scripts/resolve-nightly-release.ts \
+              --date "$(date -u +%Y%m%d)" \
+              --run-number "$GITHUB_RUN_NUMBER" \
+              --sha "$GITHUB_SHA" \
+              --github-output
+            {
+              echo "is_prerelease=true"
+              echo "make_latest=false"
+              echo "channel=nightly"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Stamp release version into workspace manifests
+        shell: bash
+        run: node scripts/update-release-package-versions.ts "${{ steps.meta.outputs.version }}"
+
+      - name: Build web and server bundle
+        shell: bash
+        env:
+          T3CODE_WEB_SOURCEMAP: "0"
+        run: |
+          set -euo pipefail
+          vp run --filter @t3tools/web build
+          node apps/server/scripts/cli.ts build
+
+      - name: Build Node single executable
+        shell: bash
+        env:
+          T3CODE_TELEMETRY_CHANNEL: dev
+        run: node apps/server/scripts/cli.ts build-exe --verbose
+
+      - name: Cache resource monitor
+        id: resource_monitor_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/resource-monitor/target/release/t3-resource-monitor
+          key: lilbot-resource-monitor-linux-x64-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+
+      - name: Build resource monitor
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+
+      - name: Stage resource monitor for the CLI archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          target_dir="$RUNNER_TEMP/cli-resource-monitor/linux-x64"
+          mkdir -p "$target_dir"
+          cp native/resource-monitor/target/release/t3-resource-monitor "$target_dir/t3-resource-monitor"
+
+      # The Linux archive ships libatomic.so.1 and points t3's RUNPATH at it.
+      - name: Install patchelf
+        shell: bash
+        run: command -v patchelf || { sudo apt-get update && sudo apt-get install -y patchelf; }
+
+      - name: Build CLI archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build-cli-archive.ts \
+            --platform linux \
+            --arch x64 \
+            --version "${{ steps.meta.outputs.version }}" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --output-dir release-cli
+
+      - name: Smoke-test CLI archive
+        shell: bash
+        run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ steps.meta.outputs.version }}"
+
+      - name: Write CLI archive checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-cli
+          sha256sum t3-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_NAME: ${{ steps.meta.outputs.name }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          MAKE_LATEST: ${{ steps.meta.outputs.make_latest }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          latest_args=(--latest=false)
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            latest_args=(--prerelease --latest=false)
+          elif [[ "$MAKE_LATEST" == "true" ]]; then
+            latest_args=(--latest)
+          fi
+          {
+            echo "Commit: \`$COMMIT_SHA\`"
+            echo
+            echo '```'
+            git log -1 --pretty='%h %s'
+            echo '```'
+          } > release-notes.md
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$COMMIT_SHA" \
+            --title "$RELEASE_NAME" \
+            --notes-file release-notes.md \
+            "${latest_args[@]}" \
+            release-cli/t3-*.tar.gz \
+            release-cli/SHA256SUMS
+
+      # Nightlies land on every commit, so keep only the newest handful for rollbacks.
+      - name: Prune old nightly releases
+        if: steps.meta.outputs.channel == 'nightly'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          keep=15
+          mapfile -t tags < <(
+            gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName,isPrerelease \
+              --jq '.[] | select(.isPrerelease) | .tagName' |
+              grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.' || true
+          )
+          if (( ${#tags[@]} <= keep )); then
+            echo "Keeping all ${#tags[@]} nightly releases."
+            exit 0
+          fi
+          for tag in "${tags[@]:keep}"; do
+            echo "Deleting nightly release $tag"
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          done

@@ -27,9 +27,9 @@ jobs:
       - name: Reject upstream-only workflows
         shell: bash
         run: |
-          extra="$(find .github/workflows -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) ! -name 'ci.yml' -print)"
+          extra="$(find .github/workflows -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) ! -name 'ci.yml' ! -name 'lilbot-release.yml' -print)"
           if [[ -n "$extra" ]]; then
-            printf 'This fork keeps only ci.yml. Remove upstream-only workflows during the sync:\n%s\n' "$extra" >&2
+            printf 'This fork keeps only ci.yml and lilbot-release.yml. Remove upstream-only workflows during the sync:\n%s\n' "$extra" >&2
             exit 1
           fi
 
