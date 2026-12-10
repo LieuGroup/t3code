@@ -302,6 +302,8 @@ export interface BotT3AppBridgeOptions {
         readonly workerThreadId: ThreadId;
         readonly projectId: ProjectId | null;
         readonly purpose: string;
+        /** The Main or Ticket thread that dispatched the worker. */
+        readonly callerThreadId?: ThreadId | undefined;
       }) => Effect.Effect<void, unknown>)
     | undefined;
 }
@@ -319,6 +321,8 @@ export interface BotT3AppBridge {
     readonly botId: BotId;
     readonly toolName: string;
     readonly arguments?: unknown;
+    /** The bot thread that issued the call; binds scoped MCP sessions to that thread's run. */
+    readonly callerThreadId?: ThreadId | undefined;
   }) => Effect.Effect<BotMcpToolCallResult, unknown>;
 }
 
@@ -620,12 +624,20 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
     return { threadId: shell.id, providerInstanceId: shell.providerInstanceId };
   });
 
-  const resolveScopedCaller = Effect.fnUntraced(function* (botId: BotId) {
+  const resolveScopedCaller = Effect.fnUntraced(function* (
+    botId: BotId,
+    callerThreadId?: ThreadId | undefined,
+  ) {
     const fallback = {
       threadId: ThreadId.make(`thread:bot-bridge:${botId}`),
       providerInstanceId: ProviderInstanceId.make(BOT_BRIDGE_PROVIDER_INSTANCE_ID),
     };
     if (sessions === undefined || threads?.getThreadShell === undefined) return fallback;
+    // A thread-scoped call (Ticket or Main) must bind to its own live run, never to Main's.
+    if (callerThreadId !== undefined) {
+      const callerLive = yield* resolveLiveCallerShell(callerThreadId);
+      if (callerLive !== null) return callerLive;
+    }
     const conversation = yield* sessions
       .getMainConversation({ botId })
       .pipe(Effect.orElseSucceed(() => null));
@@ -661,9 +673,10 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
       botId: BotId,
       access: BotAppAccess,
       use: (authorization: string) => Effect.Effect<A>,
+      callerThreadId?: ThreadId | undefined,
     ) {
       if (mcpSessions === undefined) return undefined;
-      const caller = yield* resolveScopedCaller(botId);
+      const caller = yield* resolveScopedCaller(botId, callerThreadId);
       const credential = yield* mcpSessions.issue({
         threadId: caller.threadId,
         providerInstanceId: caller.providerInstanceId,
@@ -876,6 +889,7 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
     readonly botId: BotId;
     readonly toolName: string;
     readonly arguments?: unknown;
+    readonly callerThreadId?: ThreadId | undefined;
   }) {
     const bot = yield* registry.getBot(input.botId);
     const access = normalizeBotAppAccess(bot.appAccess);
@@ -906,56 +920,60 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
       }
       callArguments = nextArgs;
     }
-    const result = yield* withScopedSession(bot.id, access, (authorization) =>
-      Effect.gen(function* () {
-        const sessionId = yield* initializeSession(authorization);
-        const listed = yield* listTools(authorization, sessionId);
-        const names = new Set(listed.map((tool) => tool.name));
-        const logicalToolTimeout = timeoutForT3Tool(input.toolName);
-        const reply = names.has(input.toolName)
-          ? yield* callTool(
-              authorization,
-              sessionId,
-              input.toolName,
-              callArguments,
-              logicalToolTimeout,
-            )
-          : names.has("tool_call")
+    const result = yield* withScopedSession(
+      bot.id,
+      access,
+      (authorization) =>
+        Effect.gen(function* () {
+          const sessionId = yield* initializeSession(authorization);
+          const listed = yield* listTools(authorization, sessionId);
+          const names = new Set(listed.map((tool) => tool.name));
+          const logicalToolTimeout = timeoutForT3Tool(input.toolName);
+          const reply = names.has(input.toolName)
             ? yield* callTool(
                 authorization,
                 sessionId,
-                "tool_call",
-                {
-                  name: input.toolName,
-                  arguments: callArguments ?? {},
-                },
+                input.toolName,
+                callArguments,
                 logicalToolTimeout,
               )
-            : undefined;
-        if (reply === undefined) {
+            : names.has("tool_call")
+              ? yield* callTool(
+                  authorization,
+                  sessionId,
+                  "tool_call",
+                  {
+                    name: input.toolName,
+                    arguments: callArguments ?? {},
+                  },
+                  logicalToolTimeout,
+                )
+              : undefined;
+          if (reply === undefined) {
+            return {
+              status: "unreachable",
+              serviceKey: BOT_T3_CODE_SERVICE_KEY,
+              toolName: input.toolName,
+              text: `T3 Code does not expose ${input.toolName} in this environment.`,
+            } satisfies BotMcpToolCallResult;
+          }
+          if (!reply.ok) {
+            return {
+              status: "unreachable",
+              serviceKey: BOT_T3_CODE_SERVICE_KEY,
+              toolName: input.toolName,
+              text: `T3 Code could not run ${input.toolName}: ${reply.detail}`,
+            } satisfies BotMcpToolCallResult;
+          }
           return {
-            status: "unreachable",
+            status: "ok",
             serviceKey: BOT_T3_CODE_SERVICE_KEY,
             toolName: input.toolName,
-            text: `T3 Code does not expose ${input.toolName} in this environment.`,
+            text: textFromMcpResult(reply.result),
+            result: reply.result,
           } satisfies BotMcpToolCallResult;
-        }
-        if (!reply.ok) {
-          return {
-            status: "unreachable",
-            serviceKey: BOT_T3_CODE_SERVICE_KEY,
-            toolName: input.toolName,
-            text: `T3 Code could not run ${input.toolName}: ${reply.detail}`,
-          } satisfies BotMcpToolCallResult;
-        }
-        return {
-          status: "ok",
-          serviceKey: BOT_T3_CODE_SERVICE_KEY,
-          toolName: input.toolName,
-          text: textFromMcpResult(reply.result),
-          result: reply.result,
-        } satisfies BotMcpToolCallResult;
-      }),
+        }),
+      input.callerThreadId,
     );
     if (
       result !== undefined &&
@@ -970,6 +988,7 @@ export const makeBotT3AppBridge = (options: BotT3AppBridgeOptions): BotT3AppBrid
           workerThreadId: launched.workerThreadId,
           projectId: launched.projectId,
           purpose: launched.purpose,
+          ...(input.callerThreadId === undefined ? {} : { callerThreadId: input.callerThreadId }),
         }).pipe(Effect.ignore);
       }
     }

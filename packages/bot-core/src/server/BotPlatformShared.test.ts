@@ -1,8 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { BotId, BotProfile, ThreadId } from "@t3tools/contracts";
 
+import { BOT_MCP_THREAD_HEADER } from "../constants.ts";
 import {
   buildBotSessionIsolationConfig,
+  sameModelSelection,
   workerMilestoneStateFromRunStatus,
 } from "./BotPlatformShared.ts";
 
@@ -49,6 +51,8 @@ describe("buildBotSessionIsolationConfig", () => {
     assert.strictEqual(config.mcpServer.type, "http");
     assert.strictEqual(config.mcpServer.url, "http://127.0.0.1:3360/bot/mcp");
     assert.match(config.mcpServer.headers.authorization ?? "", /^Bearer /);
+    // Every MCP call names its issuing thread so worker wakeups stay thread-scoped.
+    assert.strictEqual(config.mcpServer.headers[BOT_MCP_THREAD_HEADER], "thread-a");
   });
 
   it("builds an antigravity isolation config with strict mcp config", () => {
@@ -93,5 +97,36 @@ describe("workerMilestoneStateFromRunStatus", () => {
     assert.isNull(workerMilestoneStateFromRunStatus("running"));
     assert.isNull(workerMilestoneStateFromRunStatus("interrupted"));
     assert.isNull(workerMilestoneStateFromRunStatus("rolled_back"));
+  });
+});
+
+describe("sameModelSelection", () => {
+  const base = {
+    instanceId: "pi" as never,
+    model: "hpc/qwen4-35b-a3b",
+  };
+
+  it("matches instance, model, and option order", () => {
+    assert.isTrue(sameModelSelection(base, { ...base }));
+    assert.isTrue(
+      sameModelSelection(
+        { ...base, options: [{ id: "thinking", value: "high" }] },
+        { ...base, options: [{ id: "thinking", value: "high" }] },
+      ),
+    );
+  });
+
+  it("detects every meaningful difference", () => {
+    assert.isFalse(sameModelSelection(base, { ...base, model: "other-model" }));
+    assert.isFalse(sameModelSelection(base, { ...base, instanceId: "claudeAgent" as never }));
+    assert.isFalse(
+      sameModelSelection(
+        { ...base, options: [{ id: "thinking", value: "high" }] },
+        { ...base, options: [{ id: "thinking", value: "low" }] },
+      ),
+    );
+    assert.isFalse(
+      sameModelSelection({ ...base, options: [{ id: "thinking", value: "high" }] }, { ...base }),
+    );
   });
 });

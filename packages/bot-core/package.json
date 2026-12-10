@@ -79,6 +79,14 @@
       "types": "./src/playbooks/BotPlaybookService.ts",
       "import": "./src/playbooks/BotPlaybookService.ts"
     },
+    "./tickets/schema": {
+      "types": "./src/tickets/schema.ts",
+      "import": "./src/tickets/schema.ts"
+    },
+    "./tickets/BotTicketService": {
+      "types": "./src/tickets/BotTicketService.ts",
+      "import": "./src/tickets/BotTicketService.ts"
+    },
     "./registry/schema": {
       "types": "./src/registry/schema.ts",
       "import": "./src/registry/schema.ts"

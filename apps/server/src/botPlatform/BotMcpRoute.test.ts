@@ -1,18 +1,34 @@
 // @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off -- the route test drives real HTTP requests so it can set the Host and proxy headers a browser or Tailscale Serve would send, and sets the public-origin env var the route reads.
 import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { BOT_MCP_ENDPOINT_PATH, BOT_MCP_OAUTH_CALLBACK_PATH } from "@t3tools/bot-core/constants";
+import {
+  BOT_MCP_ENDPOINT_PATH,
+  BOT_MCP_OAUTH_CALLBACK_PATH,
+  BOT_MCP_THREAD_HEADER,
+} from "@t3tools/bot-core/constants";
 import * as BotMcpConnectionsService from "@t3tools/bot-core/mcp/connections";
 import * as BotRegistryService from "@t3tools/bot-core/registry/BotRegistryService";
-import { BotMcpConnectionId, BotSignInCardId } from "@t3tools/contracts";
+import { loadBotMcpMasterSecret } from "@t3tools/bot-core/server/BotPlatformShared";
+import { mintBotMcpToken } from "@t3tools/bot-core/mcp/system";
+import {
+  BotId,
+  BotMcpConnectionId,
+  BotSignInCardId,
+  ThreadId,
+  type BotProfile,
+} from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServer } from "effect/http";
 import * as NodeHttp from "node:http";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as BotMcpRoute from "./BotMcpRoute.ts";
+import * as BotPlatformServer from "./BotPlatformServer.ts";
 
 const CONFIG_PORT = 5733;
 const CALLBACK_QUERY = "?code=code-1&state=state-1";
@@ -367,6 +383,161 @@ describe("/bot/mcp stays loopback-only", () => {
           assert.strictEqual(response.status, 405, method);
           assert.strictEqual(response.headers.allow, "POST");
         }
+      }),
+    ),
+  );
+});
+
+/**
+ * Serves `/bot/mcp` with a live bot platform so the per-session caller-thread header can be
+ * exercised end to end: the route must verify the header against the authenticated bot.
+ */
+const withBotMcpRouteAndPlatform = (
+  run: (input: {
+    readonly port: number;
+    readonly botId: BotId;
+    readonly masterSecret: string;
+    readonly ticketCalls: Array<string>;
+  }) => Effect.Effect<void>,
+) =>
+  Effect.gen(function* () {
+    const botId = BotId.make("bot-route-test");
+    const ticketCalls: Array<string> = [];
+    const bot = {
+      id: botId,
+      name: "Route Bot",
+      deletedAt: null,
+    } as unknown as BotProfile;
+    const botPlatform = Layer.mock(BotPlatformServer.BotPlatformServer)({
+      resolveBotCallerThread: ({ botId: callerBotId, threadId }) =>
+        Effect.succeed(
+          callerBotId === botId && threadId === ThreadId.make("thread-ticket-1") ? threadId : null,
+        ),
+      botMcpRuntime: {
+        tickets: {
+          create: (input: { readonly callerThreadId?: ThreadId | undefined }) =>
+            Effect.sync(() => {
+              ticketCalls.push(input.callerThreadId ?? "none");
+              return { ticket: { number: 1 } };
+            }),
+          list: () => Effect.succeed({ tickets: [] }),
+          read: () => Effect.succeed({}),
+          send: () => Effect.succeed({}),
+          update: () => Effect.succeed({}),
+        },
+      } as unknown as BotPlatformServer.BotPlatformServer["Service"]["botMcpRuntime"],
+      t3AppBridge: {} as unknown as BotPlatformServer.BotPlatformServer["Service"]["t3AppBridge"],
+      subscribe: Stream.empty,
+    });
+    // Build the test config once so the route and this test share one state directory.
+    const configContext = yield* Layer.build(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-mcp-route-" }),
+    );
+    const serverConfig = Context.get(configContext, ServerConfig.ServerConfig);
+    const config = Layer.succeed(
+      ServerConfig.ServerConfig,
+      ServerConfig.make({ ...serverConfig, port: CONFIG_PORT }),
+    );
+    const registry = Layer.mock(BotRegistryService.BotRegistryService)({
+      listBots: () => Effect.succeed({ bots: [bot] }),
+    });
+    const mocks = Layer.mergeAll(
+      config,
+      Layer.mock(BotMcpConnectionsService.BotMcpConnectionsService)({}),
+      registry,
+      botPlatform,
+      SecureRandom.layerWebCrypto,
+    );
+    yield* HttpRouter.serve(BotMcpRoute.layer.pipe(HttpRouter.provideRequest(mocks)), {
+      disableListenLog: true,
+      disableLogger: true,
+    }).pipe(Layer.build);
+    const server = yield* HttpServer.HttpServer;
+    const port = Number(new URL(HttpServer.formatAddress(server.address)).port);
+    const masterSecret = yield* loadBotMcpMasterSecret(serverConfig.stateDir);
+    yield* run({ port, botId, masterSecret, ticketCalls });
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(NodeHttpServer.layerTest),
+    Effect.provide(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)),
+  );
+
+describe("POST /bot/mcp caller thread header", () => {
+  it.effect("binds a verified x-t3-bot-thread-id header to the ticket tool call", () =>
+    withBotMcpRouteAndPlatform(({ port, botId, masterSecret, ticketCalls }) =>
+      Effect.gen(function* () {
+        const response = yield* httpRequest({
+          port,
+          method: "POST",
+          path: BOT_MCP_ENDPOINT_PATH,
+          headers: {
+            host: `127.0.0.1:${CONFIG_PORT}`,
+            authorization: `Bearer ${mintBotMcpToken(masterSecret, botId)}`,
+            [BOT_MCP_THREAD_HEADER]: "thread-ticket-1",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "bot_ticket_create", arguments: { title: "From the ticket" } },
+          }),
+        });
+        assert.strictEqual(response.status, 200);
+        assert.deepStrictEqual(ticketCalls, ["thread-ticket-1"]);
+      }),
+    ),
+  );
+
+  it.effect("rejects a spoofed header naming a thread this bot does not own", () =>
+    withBotMcpRouteAndPlatform(({ port, botId, masterSecret, ticketCalls }) =>
+      Effect.gen(function* () {
+        for (const spoofed of ["thread-main-of-another-bot", "thread-ticket-2"]) {
+          const response = yield* httpRequest({
+            port,
+            method: "POST",
+            path: BOT_MCP_ENDPOINT_PATH,
+            headers: {
+              host: `127.0.0.1:${CONFIG_PORT}`,
+              authorization: `Bearer ${mintBotMcpToken(masterSecret, botId)}`,
+              [BOT_MCP_THREAD_HEADER]: spoofed,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 2,
+              method: "tools/call",
+              params: { name: "bot_ticket_create", arguments: { title: "Spoofed" } },
+            }),
+          });
+          // The call still succeeds, but it carries no caller thread: wakeups fall back to Main
+          // instead of being steered into another bot's thread.
+          assert.strictEqual(response.status, 200, spoofed);
+        }
+        assert.deepStrictEqual(ticketCalls, ["none", "none"]);
+      }),
+    ),
+  );
+
+  it.effect("ignores the header when the bearer token is invalid", () =>
+    withBotMcpRouteAndPlatform(({ port, ticketCalls }) =>
+      Effect.gen(function* () {
+        const response = yield* httpRequest({
+          port,
+          method: "POST",
+          path: BOT_MCP_ENDPOINT_PATH,
+          headers: {
+            host: `127.0.0.1:${CONFIG_PORT}`,
+            authorization: "Bearer not-a-real-token",
+            [BOT_MCP_THREAD_HEADER]: "thread-ticket-1",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: { name: "bot_ticket_create", arguments: { title: "Unauthorized" } },
+          }),
+        });
+        assert.strictEqual(response.status, 401);
+        assert.deepStrictEqual(ticketCalls, []);
       }),
     ),
   );

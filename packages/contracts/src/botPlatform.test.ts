@@ -267,6 +267,7 @@ describe("bot platform contracts", () => {
           botId: "bot-1",
           workerThreadId: "thread-1",
           projectId: "proj-1",
+          ownerThreadId: null,
           purpose: "Fix onboarding drop-off",
           state: "running",
           callbackDeliveredAt: null,

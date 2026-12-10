@@ -503,6 +503,49 @@ describe("BotLoopService", () => {
     }).pipe(Effect.provide(testLayer())),
   );
 
+  it.effect("persists the dispatching thread as ownerThreadId and clears it on re-track", () =>
+    Effect.gen(function* () {
+      const loops = yield* BotLoopService;
+      const ownerThreadId = "thread-ticket-12" as ThreadId;
+
+      const tracked = yield* loops.trackWorkerThread({
+        botId: botA,
+        workerThreadId: threadA,
+        projectId: projectA,
+        purpose: "edit the repo for ticket 12",
+        callerThreadId: ownerThreadId,
+      });
+      assert.strictEqual(tracked.ownerThreadId, ownerThreadId);
+
+      // The owner survives a milestone update so wakeups keep routing to the ticket thread.
+      yield* loops.recordWorkerMilestone({
+        workerThreadId: threadA,
+        state: "completed",
+        summary: "shipped",
+        nowIso: monday,
+      });
+      const afterMilestone = (yield* loops.listTrackedWorkers({ botId: botA }))[0];
+      assert.strictEqual(afterMilestone?.ownerThreadId, ownerThreadId);
+
+      // A dispatch without a caller thread records no owner, so wakeups fall back to Main.
+      const retracked = yield* loops.trackWorkerThread({
+        botId: botA,
+        workerThreadId: threadA,
+        purpose: "dispatched from an unknown caller",
+      });
+      assert.isNull(retracked.ownerThreadId);
+
+      // A different owner replaces the previous one.
+      const reowned = yield* loops.trackWorkerThread({
+        botId: botA,
+        workerThreadId: threadA,
+        purpose: "now owned by ticket 13",
+        callerThreadId: "thread-ticket-13" as ThreadId,
+      });
+      assert.strictEqual(reowned.ownerThreadId, "thread-ticket-13");
+    }).pipe(Effect.provide(testLayer())),
+  );
+
   it.effect("caps active tracked workers per bot while allowing re-tracks and completions", () =>
     Effect.gen(function* () {
       const loops = yield* BotLoopService;

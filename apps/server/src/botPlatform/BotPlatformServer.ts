@@ -18,6 +18,9 @@ import {
   type BotPlatformPushEvent,
   type BotPlatformRpcSchemas,
   type BotProfile,
+  type BotTicket,
+  BotTicketId,
+  type BotTrackedWorker,
   type BotTrigger,
   type BotUsageRecordItem,
   type ModelSelection,
@@ -33,6 +36,7 @@ import {
   BotWorkerLifecycleRegistry,
   BotWorkspaceContextRegistry,
   makeBotSystemMcpRuntime,
+  sameModelSelection,
   syncWorkspaceMemoryMirror,
   type BotDecisionPendingEvent,
   type BotWorkerWakeupEvent,
@@ -45,6 +49,7 @@ import * as BotSessionServiceModule from "@t3tools/bot-core/sessions/BotSessionS
 import * as BotMemoryServiceModule from "@t3tools/bot-core/memory/BotMemoryService";
 import * as BotMemoryReviewerModule from "@t3tools/bot-core/memory/BotMemoryReviewer";
 import * as BotPlaybookServiceModule from "@t3tools/bot-core/playbooks/BotPlaybookService";
+import * as BotTicketServiceModule from "@t3tools/bot-core/tickets/BotTicketService";
 import * as BotMcpConnectionsServiceModule from "@t3tools/bot-core/mcp/connections";
 import * as BotUsageLogServiceModule from "@t3tools/bot-core/telemetry/BotUsageLogService";
 import * as Context from "effect/Context";
@@ -52,6 +57,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -78,7 +84,11 @@ import {
   makeBotT3AppBridge,
   type BotT3AppBridge,
 } from "./BotT3AppBridge.ts";
-import { BOT_T3_CODE_SERVICE_KEY, type BotSystemMcpRuntime } from "@t3tools/bot-core/mcp/system";
+import {
+  BOT_T3_CODE_SERVICE_KEY,
+  type BotSystemMcpRuntime,
+  type BotTicketMcpRuntime,
+} from "@t3tools/bot-core/mcp/system";
 import {
   clearPendingBotDecisions,
   removePendingBotDecision,
@@ -173,6 +183,39 @@ const formatDecisionResolvedPrompt = (input: {
     );
   }
   return lines.join("\n");
+};
+
+const formatTicketExecutionPrompt = (input: {
+  readonly ticket: BotTicket;
+  readonly botName: string;
+}): string =>
+  [
+    `[Internal Ticket #${input.ticket.number}: ${input.ticket.title}]`,
+    input.ticket.brief.trim().length > 0
+      ? input.ticket.brief.trim()
+      : "No extra brief was provided.",
+    "",
+    `You are ${input.botName} and you own this ticket end-to-end in this thread. Keep the work here so Main stays free for new discussion.`,
+    'When you need to edit a repository, dispatch coding workers on isolated worktrees (t3_thread_launch with workspaceStrategy { type: "worktree" }); their updates wake this ticket thread, never Main.',
+    'Finish by calling bot_ticket_update with status "done", "needs_input", or "failed" and a concise one-line summary. Use "needs_input" only when you genuinely need the user.',
+  ].join("\n");
+
+const formatTicketNotificationPrompt = (ticket: BotTicket): string => {
+  const label =
+    ticket.status === "needs_input"
+      ? "needs input"
+      : ticket.status === "failed"
+        ? "failed"
+        : ticket.status;
+  const summaryPart =
+    ticket.summary !== null && ticket.summary.trim().length > 0
+      ? `: ${compactWorkerSummary(ticket.summary)}`
+      : "";
+  return [
+    `[Ticket #${ticket.number} ${label}] ${ticket.title}${summaryPart}`,
+    "",
+    "The ticket thread owns the details; read it with bot_ticket_read if you need more before replying to the user.",
+  ].join("\n");
 };
 
 const BOT_SESSION_ALLOWED_DRIVERS: ReadonlySet<string> = new Set([
@@ -525,7 +568,27 @@ export class BotPlatformServer extends Context.Service<
     readonly playbooksDelete: (
       input: typeof BotPlatformRpcSchemas.playbooksDelete.input.Type,
     ) => Effect.Effect<typeof BotPlatformRpcSchemas.playbooksDelete.output.Type, BotPlatformError>;
+    readonly ticketsList: (
+      input: typeof BotPlatformRpcSchemas.ticketsList.input.Type,
+    ) => Effect.Effect<typeof BotPlatformRpcSchemas.ticketsList.output.Type, BotPlatformError>;
+    readonly ticketsCreate: (
+      input: typeof BotPlatformRpcSchemas.ticketsCreate.input.Type,
+    ) => Effect.Effect<typeof BotPlatformRpcSchemas.ticketsCreate.output.Type, BotPlatformError>;
+    readonly ticketsUpdate: (
+      input: typeof BotPlatformRpcSchemas.ticketsUpdate.input.Type,
+    ) => Effect.Effect<typeof BotPlatformRpcSchemas.ticketsUpdate.output.Type, BotPlatformError>;
+    readonly ticketsMarkRead: (
+      input: typeof BotPlatformRpcSchemas.ticketsMarkRead.input.Type,
+    ) => Effect.Effect<typeof BotPlatformRpcSchemas.ticketsMarkRead.output.Type, BotPlatformError>;
     readonly subscribe: Stream.Stream<BotPlatformPushEvent>;
+    /**
+     * Verifies a `/bot/mcp` caller thread header: returns the thread only when a bot session owns
+     * it, so a spoofed or foreign header can never steer worker wakeups into another bot's thread.
+     */
+    readonly resolveBotCallerThread: (input: {
+      readonly botId: BotId;
+      readonly threadId: ThreadId;
+    }) => Effect.Effect<ThreadId | null, BotPlatformError>;
     readonly botMcpRuntime: BotSystemMcpRuntime;
     readonly t3AppBridge: BotT3AppBridge;
   }
@@ -541,6 +604,7 @@ export const layer = Layer.effect(
     const loops = yield* BotLoopServiceModule.BotLoopService;
     const memory = yield* BotMemoryServiceModule.BotMemoryService;
     const playbooks = yield* BotPlaybookServiceModule.BotPlaybookService;
+    const tickets = yield* BotTicketServiceModule.BotTicketService;
     const reviewer = yield* BotMemoryReviewerModule.BotMemoryReviewer;
     const connections = yield* BotMcpConnectionsServiceModule.BotMcpConnectionsService;
     const events = yield* BotPlatformEventBus;
@@ -1261,13 +1325,14 @@ export const layer = Layer.effect(
         : {}),
       ...(mcpSessionsOption._tag === "Some" ? { mcpSessions: mcpSessionsOption.value } : {}),
       onWorkerLaunched: Effect.fn("BotPlatformServer.onWorkerLaunched")(
-        function* ({ botId, workerThreadId, projectId, purpose }) {
+        function* ({ botId, workerThreadId, projectId, purpose, callerThreadId }) {
           const now = DateTime.formatIso(yield* DateTime.now);
           yield* loops.trackWorkerThread({
             botId,
             workerThreadId,
             ...(projectId === null ? {} : { projectId }),
             purpose,
+            ...(callerThreadId === undefined ? {} : { callerThreadId }),
           });
           yield* publish(events, "loopsChanged");
           yield* trackUsage({
@@ -1293,13 +1358,18 @@ export const layer = Layer.effect(
     }
 
     if (workerLifecycleRegistryOption._tag === "Some") {
-      const pendingWakeupsByBot = new Map<BotId, Array<BotWorkerWakeupEvent>>();
-      const scheduledWakeupBots = new Set<BotId>();
+      // Batched per (bot, owner thread): Ticket #1 and Ticket #2 wakeups flush independently to
+      // their own threads and never interrupt Main.
+      const pendingWakeupsByTarget = new Map<string, Array<BotWorkerWakeupEvent>>();
+      const scheduledWakeupTargets = new Set<string>();
+      const wakeupTargetKey = (botId: BotId, ownerThreadId: ThreadId | null) =>
+        `${botId}\u0000${ownerThreadId ?? "main"}`;
       const flushBotWakeups = Effect.fn("BotPlatformServer.flushBotWakeups")(
-        function* (botId: BotId) {
-          const batch = pendingWakeupsByBot.get(botId);
-          pendingWakeupsByBot.delete(botId);
-          scheduledWakeupBots.delete(botId);
+        function* (botId: BotId, ownerThreadId: ThreadId | null) {
+          const key = wakeupTargetKey(botId, ownerThreadId);
+          const batch = pendingWakeupsByTarget.get(key);
+          pendingWakeupsByTarget.delete(key);
+          scheduledWakeupTargets.delete(key);
           if (batch === undefined || batch.length === 0) return;
           if (threadManagementOption._tag !== "Some" || threadProjectionsOption._tag !== "Some") {
             return;
@@ -1307,7 +1377,10 @@ export const layer = Layer.effect(
           const bot = yield* registry.getBot(botId).pipe(Effect.orElseSucceed(() => null));
           if (bot === null || bot.deletedAt !== null) return;
           if (normalizeBotAppAccess(bot.appAccess).level === "off") return;
-          const shell = yield* resolveActiveMainThreadShell(botId);
+          // Deliver to the owning Ticket thread while it is still live; otherwise fall back to Main.
+          const ownerShell =
+            ownerThreadId === null ? null : yield* resolveLiveThreadShell(ownerThreadId);
+          const shell = ownerShell ?? (yield* resolveActiveMainThreadShell(botId));
           if (shell === null) return;
           const sent = yield* queueSystemMessageToThread({
             projectId: shell.projectId,
@@ -1315,16 +1388,27 @@ export const layer = Layer.effect(
             commandPrefix: "bot-worker-wakeup",
             text: formatWorkerWakeupPrompt(batch),
           });
-          if (sent) {
-            yield* trackUsage({
-              surface: "server",
-              category: "worker",
-              eventType: "worker.bot_woken",
-              botId,
-              threadId: shell.id,
-              payload: { count: batch.length },
-            });
+          if (!sent) return;
+          if (ownerShell !== null) {
+            // A worker reporting into a ticket that had not started yet moves it to running.
+            const ticket = yield* tickets
+              .getTicketByThreadId({ threadId: ownerShell.id })
+              .pipe(Effect.orElseSucceed(() => null));
+            if (ticket !== null && ticket.status === "open") {
+              yield* tickets
+                .updateTicket({ ticketId: ticket.id, status: "running" })
+                .pipe(Effect.ignore);
+              yield* ticketsChanged;
+            }
           }
+          yield* trackUsage({
+            surface: "server",
+            category: "worker",
+            eventType: "worker.bot_woken",
+            botId,
+            threadId: shell.id,
+            payload: { count: batch.length },
+          });
         },
         (effect) => effect.pipe(Effect.ignoreCause({ log: true })),
       );
@@ -1358,20 +1442,21 @@ export const layer = Layer.effect(
         },
         notifyBot: (event) =>
           Effect.sync(() => {
-            const list = pendingWakeupsByBot.get(event.botId);
+            const key = wakeupTargetKey(event.botId, event.ownerThreadId);
+            const list = pendingWakeupsByTarget.get(key);
             if (list === undefined) {
-              pendingWakeupsByBot.set(event.botId, [event]);
+              pendingWakeupsByTarget.set(key, [event]);
             } else {
               list.push(event);
             }
-            if (scheduledWakeupBots.has(event.botId)) return false;
-            scheduledWakeupBots.add(event.botId);
+            if (scheduledWakeupTargets.has(key)) return false;
+            scheduledWakeupTargets.add(key);
             return true;
           }).pipe(
             Effect.flatMap((shouldSchedule) =>
               shouldSchedule
                 ? Effect.sleep(WORKER_WAKEUP_BATCH_DELAY).pipe(
-                    Effect.andThen(flushBotWakeups(event.botId)),
+                    Effect.andThen(flushBotWakeups(event.botId, event.ownerThreadId)),
                     Effect.forkIn(serverScope),
                     Effect.asVoid,
                   )
@@ -1503,6 +1588,7 @@ export const layer = Layer.effect(
     const decisionsChanged = publish(events, "decisionsChanged");
     const loopsChanged = publish(events, "loopsChanged");
     const playbooksChanged = publish(events, "playbooksChanged");
+    const ticketsChanged = publish(events, "ticketsChanged");
 
     const syncMainThreadModelSelection = Effect.fn(
       "BotPlatformServer.syncMainThreadModelSelection",
@@ -1515,6 +1601,18 @@ export const layer = Layer.effect(
         conversation?.sessions.find((s) => s.id === conversation.activeSessionId) ??
         conversation?.sessions.at(-1);
       if (activeMain === undefined) return;
+      // Loop guard: the composer already shows this model, so dispatching again would echo the
+      // change straight back through `thread.model-selection-updated` into `bot.modelSelection`.
+      const currentShell =
+        threadProjectionsOption._tag === "Some"
+          ? yield* threadProjectionsOption.value
+              .getThreadShell(activeMain.threadId)
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
+      const currentSelection = currentShell?.modelSelection ?? null;
+      if (currentSelection !== null && sameModelSelection(currentSelection, modelSelection)) {
+        return;
+      }
       const commandId = CommandId.make(`bot-model:${yield* random.uuidV4()}`);
       yield* threadManagementOption.value
         .dispatch({
@@ -1525,6 +1623,279 @@ export const layer = Layer.effect(
         })
         .pipe(Effect.ignoreCause({ log: true }));
     });
+
+    const publishTicketNeedsInputMilestone = Effect.fn(
+      "BotPlatformServer.publishTicketNeedsInputMilestone",
+    )(
+      function* (ticket: BotTicket) {
+        if (milestoneHubOption._tag !== "Some") return;
+        const bot = yield* registry.getBot(ticket.botId).pipe(Effect.orElseSucceed(() => null));
+        yield* milestoneHubOption.value.publish({
+          id: MilestoneId.make(`bot.ticket.needs_input:${ticket.id}:${ticket.updatedAt}`),
+          occurredAt: ticket.updatedAt,
+          projectId: ProjectId.make(`project:bot:${ticket.botId}`),
+          threadId: ticket.threadId,
+          parentThreadId: ticket.parentThreadId,
+          actor: {
+            type: "agent",
+            id: ticket.botId,
+            ...(bot === null ? {} : { label: bot.name }),
+          },
+          isSubagentChild: false,
+          type: "thread.needs_input",
+          requestId: RuntimeRequestId.make(`bot-ticket:${ticket.id}`),
+          kind: "user_input",
+        });
+      },
+      (effect) => effect.pipe(Effect.ignore),
+    );
+
+    /**
+     * Creates an internal ticket with its own dedicated thread and side session, then (by default)
+     * queues the initial execution prompt so the ticket starts working immediately.
+     */
+    const createAndStartTicket = Effect.fn("BotPlatformServer.createAndStartTicket")(
+      function* (input: {
+        readonly botId: BotId;
+        readonly title: string;
+        readonly brief?: string | undefined;
+        readonly parentThreadId?: ThreadId | null | undefined;
+        readonly autoStart?: boolean | undefined;
+      }) {
+        const autoStart = input.autoStart ?? true;
+        const bot = yield* registry.getBot(input.botId);
+        if (bot.deletedAt !== null) {
+          return yield* new BotPlatformError({ detail: "This bot has been deleted." });
+        }
+        if (projectsOption._tag !== "Some" || launchThreadOption._tag !== "Some") {
+          return yield* new BotPlatformError({ detail: "Thread launch service is unavailable." });
+        }
+        const snapshots = yield* loadProviderSnapshots();
+        // Tickets run on the bot's main engine; `loopModelSelection` is only for cheap routines.
+        const resolvedModel = resolveBotSessionModelSelection(bot.modelSelection, snapshots);
+        if (!resolvedModel.ok) {
+          return yield* new BotPlatformError({ detail: resolvedModel.detail });
+        }
+        const dedicatedProjectId = ProjectId.make(`project:bot:${bot.id}`);
+        const bootstrapped = yield* projectsOption.value.bootstrap({
+          commandId: CommandId.make(`bot-project:${yield* random.uuidV4()}`),
+          projectId: dedicatedProjectId,
+          title: `Bot: ${bot.name}`,
+          workspaceRoot: bot.workspacePath,
+          createWorkspaceRootIfMissing: true,
+          defaultModelSelection: resolvedModel.modelSelection,
+          scripts: [],
+          trackedFolders: [],
+        });
+        const launched = yield* launchThreadOption.value.launch({
+          commandId: CommandId.make(`bot-ticket:${yield* random.uuidV4()}`),
+          projectId: bootstrapped.project.id,
+          title: `${bot.name} · ${input.title}`,
+          modelSelection: resolvedModel.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          createdBy: "system",
+          creationSource: "server",
+          generateTitle: false,
+        });
+        const sideSession = yield* sessions.attachSideSession({
+          botId: bot.id,
+          threadId: launched.threadId,
+          title: input.title,
+        });
+        const ticket = yield* tickets.createTicket({
+          botId: bot.id,
+          title: input.title,
+          brief: input.brief ?? "",
+          status: autoStart ? "running" : "open",
+          sessionId: sideSession.id,
+          threadId: launched.threadId,
+          parentThreadId: input.parentThreadId ?? null,
+        });
+        if (autoStart) {
+          yield* queueSystemMessageToThread({
+            projectId: bootstrapped.project.id,
+            threadId: launched.threadId,
+            commandPrefix: "bot-ticket-start",
+            text: formatTicketExecutionPrompt({ ticket, botName: bot.name }),
+          });
+        }
+        yield* ticketsChanged;
+        yield* botsChanged;
+        yield* trackUsage({
+          surface: "server",
+          category: "worker",
+          eventType: "ticket.created",
+          botId: bot.id,
+          threadId: launched.threadId,
+          payload: { number: ticket.number, autoStart },
+        });
+        return ticket;
+      },
+    );
+
+    const resolveTicketForCaller = Effect.fn("BotPlatformServer.resolveTicketForCaller")(
+      function* (input: {
+        readonly botId: BotId;
+        readonly callerThreadId?: ThreadId | undefined;
+        readonly ticketId?: string | undefined;
+        readonly number?: number | undefined;
+      }) {
+        if (input.ticketId !== undefined) {
+          return yield* tickets.getTicket({ ticketId: BotTicketId.make(input.ticketId) });
+        }
+        if (input.number !== undefined) {
+          return yield* tickets.getTicketByNumber({
+            botId: input.botId,
+            number: input.number,
+          });
+        }
+        if (input.callerThreadId !== undefined) {
+          return yield* tickets.getTicketByThreadId({ threadId: input.callerThreadId });
+        }
+        return yield* new BotTicketServiceModule.BotTicketNotFoundError({
+          entityKind: "ticket",
+          entityId: "caller thread",
+        });
+      },
+    );
+
+    const ticketRuntime: BotTicketMcpRuntime = {
+      list: Effect.fn("BotPlatformServer.ticketList")(function* (
+        input: Parameters<BotTicketMcpRuntime["list"]>[0],
+      ) {
+        const listed = yield* tickets.listTickets({
+          botId: input.botId,
+          includeClosed: input.includeClosed ?? true,
+          ...(input.limit === undefined ? {} : { limit: input.limit }),
+        });
+        return {
+          tickets:
+            input.status === undefined
+              ? listed
+              : listed.filter((ticket) => ticket.status === input.status),
+        };
+      }),
+      create: Effect.fn("BotPlatformServer.ticketCreate")(function* (
+        input: Parameters<BotTicketMcpRuntime["create"]>[0],
+      ) {
+        const ticket = yield* createAndStartTicket({
+          botId: input.botId,
+          title: input.title,
+          ...(input.brief === undefined ? {} : { brief: input.brief }),
+          ...(input.autoStart === undefined ? {} : { autoStart: input.autoStart }),
+          ...(input.callerThreadId === undefined ? {} : { parentThreadId: input.callerThreadId }),
+        });
+        return { ticket };
+      }),
+      read: Effect.fn("BotPlatformServer.ticketRead")(function* (
+        input: Parameters<BotTicketMcpRuntime["read"]>[0],
+      ) {
+        const ticket = yield* resolveTicketForCaller(input);
+        const messageLimit = input.messageLimit ?? 8;
+        const tracked = yield* loops
+          .listTrackedWorkers({ botId: input.botId })
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<BotTrackedWorker>));
+        const recentMessages =
+          threadProjectionsOption._tag !== "Some"
+            ? []
+            : yield* threadProjectionsOption.value
+                .getThreadRecords(ticket.threadId, ["messages"])
+                .pipe(
+                  Effect.map((records) =>
+                    records.messages.slice(-messageLimit).map((message) => ({
+                      role: message.role,
+                      text: compactWorkerSummary(message.text),
+                    })),
+                  ),
+                  Effect.orElseSucceed(() => []),
+                );
+        return {
+          ticket,
+          workers: tracked.filter((worker) => worker.ownerThreadId === ticket.threadId),
+          recentMessages,
+        };
+      }),
+      send: Effect.fn("BotPlatformServer.ticketSend")(function* (
+        input: Parameters<BotTicketMcpRuntime["send"]>[0],
+      ) {
+        const ticket = yield* resolveTicketForCaller(input);
+        const shell = yield* resolveLiveThreadShell(ticket.threadId);
+        if (shell === null) {
+          return yield* new BotTicketServiceModule.BotTicketValidationError({
+            detail: `Ticket #${ticket.number} has no live thread to receive messages.`,
+          });
+        }
+        const queued = yield* queueSystemMessageToThread({
+          projectId: shell.projectId,
+          threadId: shell.id,
+          commandPrefix: "bot-ticket-send",
+          text: `[Ticket #${ticket.number} follow-up]\n${input.message}`,
+        });
+        if (!queued) {
+          return yield* new BotTicketServiceModule.BotTicketValidationError({
+            detail: `Could not queue a message into ticket #${ticket.number}.`,
+          });
+        }
+        const updated = yield* tickets.updateTicket({
+          ticketId: ticket.id,
+          status: "running",
+          unread: false,
+        });
+        yield* ticketsChanged;
+        yield* botsChanged;
+        return { ticket: updated, queued: true as const };
+      }),
+      update: Effect.fn("BotPlatformServer.ticketUpdate")(function* (
+        input: Parameters<BotTicketMcpRuntime["update"]>[0],
+      ) {
+        const ticket = yield* resolveTicketForCaller(input);
+        const previousStatus = ticket.status;
+        const updated = yield* tickets.updateTicket({
+          ticketId: ticket.id,
+          ...(input.status === undefined ? {} : { status: input.status }),
+          ...(input.summary === undefined ? {} : { summary: input.summary }),
+          ...(input.title === undefined ? {} : { title: input.title }),
+        });
+        const transitioned = input.status !== undefined && input.status !== previousStatus;
+        if (!transitioned) {
+          yield* ticketsChanged;
+          return { ticket: updated };
+        }
+        if (updated.status === "needs_input" || updated.status === "failed") {
+          yield* registry.setUnread({ botId: updated.botId, unread: true }).pipe(Effect.ignore);
+          yield* ticketsChanged;
+          yield* botsChanged;
+          // needs_input/failed must reach the user: notify Main and fire the mobile push milestone.
+          const mainShell = yield* resolveActiveMainThreadShell(updated.botId);
+          if (mainShell !== null && mainShell.id !== updated.threadId) {
+            yield* queueSystemMessageToThread({
+              projectId: mainShell.projectId,
+              threadId: mainShell.id,
+              commandPrefix: "bot-ticket-notify",
+              text: formatTicketNotificationPrompt(updated),
+            });
+          }
+          if (updated.status === "needs_input") {
+            yield* publishTicketNeedsInputMilestone(updated);
+          }
+        } else {
+          // `done` stays quiet in Main on purpose: the ticket board shows it and Main stays calm.
+          yield* ticketsChanged;
+          if (updated.status === "done") yield* botsChanged;
+        }
+        yield* trackUsage({
+          surface: "server",
+          category: "worker",
+          eventType: "ticket.status_changed",
+          botId: updated.botId,
+          threadId: updated.threadId,
+          payload: { from: previousStatus, to: updated.status, number: updated.number },
+        });
+        return { ticket: updated };
+      }),
+    };
 
     const service = BotPlatformServer.of({
       botsList: () => mapRpcError(registry.listBots()),
@@ -2342,7 +2713,49 @@ export const layer = Layer.effect(
             return deleted;
           }),
         ),
+      ticketsList: (input) =>
+        mapRpcError(tickets.listTickets(input).pipe(Effect.map((listed) => ({ tickets: listed })))),
+      ticketsCreate: (input) =>
+        mapRpcError(
+          Effect.gen(function* () {
+            const ticket = yield* createAndStartTicket({
+              botId: input.botId,
+              title: input.title,
+              ...(input.brief === undefined ? {} : { brief: input.brief }),
+              ...(input.autoStart === undefined ? {} : { autoStart: input.autoStart }),
+            });
+            return { ticket };
+          }),
+        ),
+      ticketsUpdate: (input) =>
+        mapRpcError(
+          Effect.gen(function* () {
+            const ticket = yield* tickets.updateTicket(input);
+            yield* ticketsChanged;
+            yield* botsChanged;
+            return { ticket };
+          }),
+        ),
+      ticketsMarkRead: (input) =>
+        mapRpcError(
+          tickets.markTicketRead(input).pipe(
+            Effect.map((ticket) => ({ ticket })),
+            Effect.tap(() => ticketsChanged),
+          ),
+        ),
       subscribe: events.subscribe,
+      resolveBotCallerThread: (input) =>
+        mapRpcError(
+          sessions
+            .getSessionByThreadId(input.threadId)
+            .pipe(
+              Effect.map((session) =>
+                Option.isSome(session) && session.value.botId === input.botId
+                  ? session.value.threadId
+                  : null,
+              ),
+            ),
+        ),
       botMcpRuntime: makeBotSystemMcpRuntime({
         memory,
         sessions,
@@ -2352,6 +2765,7 @@ export const layer = Layer.effect(
         playbooks,
         decisions,
         loops,
+        tickets: ticketRuntime,
         events,
         workContext: t3AppBridge.workContext,
         onDecisionPending: handleDecisionPending,

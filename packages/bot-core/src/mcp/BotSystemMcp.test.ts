@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- tests create isolated temporary state directories with deterministic filesystem fixtures.
-import type { BotAutonomyPolicy, BotId } from "@t3tools/contracts";
+import type { BotAutonomyPolicy, BotId, ThreadId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
@@ -109,6 +109,11 @@ describe("BotSystemMcp", () => {
           "bot_decision",
           "bot_trigger",
           "bot_worker_track",
+          "bot_ticket_create",
+          "bot_ticket_list",
+          "bot_ticket_read",
+          "bot_ticket_send",
+          "bot_ticket_update",
           "bot_service_search",
           "bot_service_call",
         ],
@@ -554,6 +559,174 @@ describe("BotSystemMcp", () => {
         params: { name: "bot_playbook", arguments: { action: "list" } },
       });
       assert.strictEqual((unsupported.body as { error: { code: number } }).error.code, -32000);
+    }),
+  );
+
+  it.effect("routes callerThreadId into worker tracking and ticket tools", () =>
+    Effect.gen(function* () {
+      const calls: Array<string> = [];
+      const ticketRuntime: BotSystemMcpRuntime = {
+        ...runtime(calls),
+        workerTrack: (input) =>
+          Effect.sync(() => {
+            calls.push(`track:${input.workerThreadId}:${input.callerThreadId ?? "none"}`);
+            return { ok: true };
+          }),
+        tickets: {
+          create: (input) =>
+            Effect.sync(() => {
+              calls.push(`ticketCreate:${input.title}:${input.callerThreadId ?? "none"}`);
+              return { ticket: { number: 7 } };
+            }),
+          list: (input) =>
+            Effect.sync(() => {
+              calls.push(`ticketList:${input.status ?? "any"}`);
+              return { tickets: [] };
+            }),
+          read: (input) =>
+            Effect.sync(() => {
+              calls.push(`ticketRead:${input.number ?? input.ticketId ?? input.callerThreadId}`);
+              return { ticket: { number: 7 }, workers: [], recentMessages: [] };
+            }),
+          send: (input) =>
+            Effect.sync(() => {
+              calls.push(`ticketSend:${input.message}:${input.callerThreadId ?? "none"}`);
+              return { ticket: { number: 7 }, queued: true };
+            }),
+          update: (input) =>
+            Effect.sync(() => {
+              calls.push(
+                `ticketUpdate:${input.status ?? "none"}:${input.callerThreadId ?? "none"}`,
+              );
+              return { ticket: { number: 7 } };
+            }),
+        },
+      };
+      const callerThreadId = "thread-ticket-7" as ThreadId;
+      const call = (id: number, name: string, args: Record<string, unknown>) =>
+        handleBotMcpRequest({
+          masterSecret,
+          authorization: `Bearer ${mintBotMcpToken(masterSecret, botId)}`,
+          knownBotIds: [botId],
+          body: {
+            jsonrpc: "2.0",
+            id,
+            method: "tools/call",
+            params: { name, arguments: args },
+          },
+          runtime: ticketRuntime,
+          connections,
+          callerThreadIdHeader: callerThreadId,
+          resolveCallerThreadId: ({ botId: resolvedBot, threadId }) =>
+            Effect.succeed(resolvedBot === botId && threadId === callerThreadId ? threadId : null),
+        });
+
+      const tracked = yield* call(1, "bot_worker_track", {
+        action: "track",
+        workerThreadId: "thread-worker-1",
+        purpose: "edit the repo",
+      });
+      assert.strictEqual(tracked.status, 200);
+
+      const created = yield* call(2, "bot_ticket_create", { title: "Ship slice 6A" });
+      assert.strictEqual(created.status, 200);
+
+      const listed = yield* call(3, "bot_ticket_list", { status: "running" });
+      assert.strictEqual(listed.status, 200);
+
+      const read = yield* call(4, "bot_ticket_read", { number: 7 });
+      assert.strictEqual(read.status, 200);
+
+      const sent = yield* call(5, "bot_ticket_send", { message: "keep going" });
+      assert.strictEqual(sent.status, 200);
+
+      const updated = yield* call(6, "bot_ticket_update", { status: "done", summary: "shipped" });
+      assert.strictEqual(updated.status, 200);
+
+      assert.deepStrictEqual(calls, [
+        `track:thread-worker-1:${callerThreadId}`,
+        `ticketCreate:Ship slice 6A:${callerThreadId}`,
+        "ticketList:running",
+        "ticketRead:7",
+        `ticketSend:keep going:${callerThreadId}`,
+        `ticketUpdate:done:${callerThreadId}`,
+      ]);
+    }),
+  );
+
+  it.effect("ignores a spoofed caller thread header that the host cannot verify", () =>
+    Effect.gen(function* () {
+      const calls: Array<string> = [];
+      const ticketRuntime: BotSystemMcpRuntime = {
+        ...runtime(calls),
+        tickets: {
+          create: (input) =>
+            Effect.sync(() => {
+              calls.push(`ticketCreate:${input.callerThreadId ?? "none"}`);
+              return { ticket: { number: 1 } };
+            }),
+          list: () => Effect.succeed({ tickets: [] }),
+          read: () => Effect.succeed({}),
+          send: () => Effect.succeed({}),
+          update: () => Effect.succeed({}),
+        },
+      };
+      const reply = yield* handleBotMcpRequest({
+        masterSecret,
+        authorization: `Bearer ${mintBotMcpToken(masterSecret, botId)}`,
+        knownBotIds: [botId],
+        body: {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "bot_ticket_create", arguments: { title: "Spoof" } },
+        },
+        runtime: ticketRuntime,
+        connections,
+        callerThreadIdHeader: "thread-another-bot",
+        // The host rejects a thread that belongs to another bot or no bot at all.
+        resolveCallerThreadId: () => Effect.succeed(null),
+      });
+      assert.strictEqual(reply.status, 200);
+      assert.deepStrictEqual(calls, ["ticketCreate:none"]);
+    }),
+  );
+
+  it.effect("rejects invalid ticket statuses and missing required fields", () =>
+    Effect.gen(function* () {
+      const calls: Array<string> = [];
+      const ticketRuntime: BotSystemMcpRuntime = {
+        ...runtime(calls),
+        tickets: {
+          create: () => Effect.succeed({}),
+          list: () => Effect.succeed({ tickets: [] }),
+          read: () => Effect.succeed({}),
+          send: () => Effect.succeed({}),
+          update: () => Effect.succeed({}),
+        },
+      };
+      const call = (id: number, name: string, args: Record<string, unknown>) =>
+        handleBotMcpRequest({
+          masterSecret,
+          authorization: `Bearer ${mintBotMcpToken(masterSecret, botId)}`,
+          knownBotIds: [botId],
+          body: {
+            jsonrpc: "2.0",
+            id,
+            method: "tools/call",
+            params: { name, arguments: args },
+          },
+          runtime: ticketRuntime,
+          connections,
+        });
+
+      const badStatus = yield* call(1, "bot_ticket_update", { status: "exploded" });
+      assert.strictEqual((badStatus.body as { error: { code: number } }).error.code, -32602);
+      const missingTitle = yield* call(2, "bot_ticket_create", {});
+      assert.strictEqual((missingTitle.body as { error: { code: number } }).error.code, -32602);
+      const missingMessage = yield* call(3, "bot_ticket_send", {});
+      assert.strictEqual((missingMessage.body as { error: { code: number } }).error.code, -32602);
+      assert.deepStrictEqual(calls, []);
     }),
   );
 });

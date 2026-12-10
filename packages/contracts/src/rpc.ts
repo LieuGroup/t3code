@@ -3067,6 +3067,32 @@ const WsBotPlatformPlaybooksDeleteRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.playboo
 });
 // END LILBOT-HOOK
 
+// BEGIN LILBOT-HOOK: bot-tickets-rpc
+const WsBotPlatformTicketsListRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.ticketsList, {
+  payload: BotPlatformRpcSchemas.ticketsList.input,
+  success: BotPlatformRpcSchemas.ticketsList.output,
+  error: Schema.Union([BotPlatformError, EnvironmentAuthorizationError]),
+});
+
+const WsBotPlatformTicketsCreateRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.ticketsCreate, {
+  payload: BotPlatformRpcSchemas.ticketsCreate.input,
+  success: BotPlatformRpcSchemas.ticketsCreate.output,
+  error: Schema.Union([BotPlatformError, EnvironmentAuthorizationError]),
+});
+
+const WsBotPlatformTicketsUpdateRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.ticketsUpdate, {
+  payload: BotPlatformRpcSchemas.ticketsUpdate.input,
+  success: BotPlatformRpcSchemas.ticketsUpdate.output,
+  error: Schema.Union([BotPlatformError, EnvironmentAuthorizationError]),
+});
+
+const WsBotPlatformTicketsMarkReadRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.ticketsMarkRead, {
+  payload: BotPlatformRpcSchemas.ticketsMarkRead.input,
+  success: BotPlatformRpcSchemas.ticketsMarkRead.output,
+  error: Schema.Union([BotPlatformError, EnvironmentAuthorizationError]),
+});
+// END LILBOT-HOOK
+
 const WsBotPlatformSubscribeRpc = Rpc.make(BOT_PLATFORM_WS_METHODS.subscribe, {
   payload: BotPlatformRpcSchemas.subscribe.input,
   success: BotPlatformRpcSchemas.subscribe.output,
@@ -3414,6 +3440,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotPlatformPlaybooksReadRpc,
   WsBotPlatformPlaybooksSaveRpc,
   WsBotPlatformPlaybooksDeleteRpc,
+  // END LILBOT-HOOK
+  // BEGIN LILBOT-HOOK: bot-tickets-rpc
+  WsBotPlatformTicketsListRpc,
+  WsBotPlatformTicketsCreateRpc,
+  WsBotPlatformTicketsUpdateRpc,
+  WsBotPlatformTicketsMarkReadRpc,
   // END LILBOT-HOOK
   WsBotPlatformSubscribeRpc,
 ).middleware(RpcScopeAuthorization);

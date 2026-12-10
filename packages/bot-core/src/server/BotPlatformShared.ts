@@ -4,8 +4,10 @@ import {
   type BotPlatformPushEvent,
   type BotProfile,
   type BotSession,
+  type BotTicket,
   type BotTrackedWorkerState,
   type BotUsageRecordItem,
+  type ModelSelection,
   type ProjectId,
   type ThreadId,
   type TurnId,
@@ -26,6 +28,7 @@ import * as Stream from "effect/Stream";
 import { writeBotCredentialFile } from "../credentials.ts";
 import {
   BOT_MCP_ENDPOINT_PATH,
+  BOT_MCP_THREAD_HEADER,
   BOT_ROUTINE_SESSION_TITLE,
   BOT_WORKSPACE_DIR_MODE,
 } from "../constants.ts";
@@ -43,6 +46,7 @@ import * as BotMemoryReviewerModule from "../memory/BotMemoryReviewer.ts";
 import * as BotPlaybookServiceModule from "../playbooks/BotPlaybookService.ts";
 import * as BotRegistryServiceModule from "../registry/BotRegistryService.ts";
 import * as BotSessionServiceModule from "../sessions/BotSessionService.ts";
+import * as BotTicketServiceModule from "../tickets/BotTicketService.ts";
 import * as BotMcpConnectionsServiceModule from "../mcp/BotMcpConnectionsService.ts";
 import * as BotUsageLogServiceModule from "../telemetry/BotUsageLogService.ts";
 
@@ -117,6 +121,8 @@ export interface BotWorkerWakeupEvent {
   readonly botId: BotId;
   readonly workerThreadId: ThreadId;
   readonly projectId: ProjectId | null;
+  /** The Main or Ticket thread that dispatched the worker; null when it was never recorded. */
+  readonly ownerThreadId: ThreadId | null;
   readonly purpose: string;
   readonly state: BotTrackedWorkerState;
   readonly summary: string | null;
@@ -323,9 +329,28 @@ export const buildBotSessionIsolationConfig = (input: {
       name: "t3-bot-platform",
       type: "http",
       url,
-      headers: { authorization: `Bearer ${token}` },
+      headers: {
+        authorization: `Bearer ${token}`,
+        // Binds every MCP call to the thread that issued it so worker wakeups stay thread-scoped.
+        [BOT_MCP_THREAD_HEADER]: input.threadId,
+      },
     },
   };
+};
+
+/**
+ * Structural equality for model selections, used as the echo-loop guard in both directions of the
+ * Main thread <-> `bot.modelSelection` sync. Options are compared element-wise (never via JSON).
+ */
+export const sameModelSelection = (left: ModelSelection, right: ModelSelection): boolean => {
+  if (left.instanceId !== right.instanceId || left.model !== right.model) return false;
+  const leftOptions = left.options ?? [];
+  const rightOptions = right.options ?? [];
+  if (leftOptions.length !== rightOptions.length) return false;
+  return leftOptions.every((option, index) => {
+    const other = rightOptions[index];
+    return other !== undefined && option.id === other.id && option.value === other.value;
+  });
 };
 
 export type BotPlatformHooksError =
@@ -335,6 +360,7 @@ export type BotPlatformHooksError =
   | BotMemoryReviewerModule.BotMemoryReviewerError
   | BotMcpConnectionsServiceModule.BotMcpConnectionsError
   | BotLoopServiceModule.BotLoopError
+  | BotTicketServiceModule.BotTicketError
   | BotPlatformMasterSecretError;
 
 /**
@@ -382,6 +408,15 @@ export class BotPlatformHooks extends Context.Service<
       readonly summary?: string | undefined;
       readonly occurredAt?: string | undefined;
     }) => Effect.Effect<void, BotPlatformHooksError>;
+    /**
+     * Mirrors a composer model switch on the bot's Main thread back onto `bot.modelSelection` so
+     * Bot Setup and newly launched sessions/tickets stop using a stale engine. Side sessions
+     * (Tickets, Routines) are deliberately ignored: switching there is temporary.
+     */
+    readonly syncModelFromThread: (input: {
+      readonly threadId: ThreadId;
+      readonly modelSelection: ModelSelection;
+    }) => Effect.Effect<void, BotPlatformHooksError>;
   }
 >()("@t3tools/bot-core/server/BotPlatformShared/BotPlatformHooks") {}
 
@@ -395,6 +430,7 @@ export const layerHooks = Layer.effect(
     const connections = yield* BotMcpConnectionsServiceModule.BotMcpConnectionsService;
     const loops = yield* BotLoopServiceModule.BotLoopService;
     const eventsOption = yield* Effect.serviceOption(BotPlatformEventBus);
+    const ticketsOption = yield* Effect.serviceOption(BotTicketServiceModule.BotTicketService);
     const workspaceContextOption = yield* Effect.serviceOption(BotWorkspaceContextRegistry);
     const workerLifecycleOption = yield* Effect.serviceOption(BotWorkerLifecycleRegistry);
     const usageLogOption = yield* Effect.serviceOption(BotUsageLogServiceModule.BotUsageLogService);
@@ -403,6 +439,56 @@ export const layerHooks = Layer.effect(
     const config = yield* BotPlatformConfig;
     const masterSecret = yield* loadBotMcpMasterSecret(config.stateDir);
     const lastWorkspaceSnapshotByThread = new Map<ThreadId, string>();
+    // Ticket context is delta-cached so unchanged boards never re-spam every turn.
+    const lastTicketContextByThread = new Map<ThreadId, string>();
+    const lastTicketBoardByBot = new Map<BotId, string>();
+
+    const compactTicketSummary = (summary: string): string => {
+      const normalized = summary.replace(/\s+/g, " ").trim();
+      return normalized.length <= 120 ? normalized : `${normalized.slice(0, 119)}…`;
+    };
+
+    /**
+     * Ambient ticket context: a ticket thread sees its own ticket line, while Main sees a compact
+     * board of active plus recently finished tickets. Both are delta-cached per thread/bot.
+     */
+    const ticketContextFor = Effect.fnUntraced(function* (session: BotSession) {
+      if (Option.isNone(ticketsOption)) return null;
+      const tickets = ticketsOption.value;
+      const ownTicket = yield* tickets
+        .getTicketByThreadId({ threadId: session.threadId })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (ownTicket !== null) {
+        const line = `[Internal Ticket #${ownTicket.number}: ${ownTicket.title} (status: ${ownTicket.status})]`;
+        if (lastTicketContextByThread.get(session.threadId) === line) return null;
+        lastTicketContextByThread.set(session.threadId, line);
+        return line;
+      }
+      if (session.kind !== "main") return null;
+      const listed = yield* tickets
+        .listTickets({ botId: session.botId, includeClosed: true, limit: 20 })
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<BotTicket>));
+      const active = listed.filter(
+        (ticket) =>
+          ticket.status === "needs_input" ||
+          ticket.status === "running" ||
+          ticket.status === "open",
+      );
+      const recentlyDone = listed.filter((ticket) => ticket.status === "done");
+      const rows = [...active.slice(0, 10), ...recentlyDone.slice(0, 3)];
+      if (rows.length === 0) return null;
+      const lines = rows.map((ticket) => {
+        const summary =
+          ticket.summary !== null && ticket.summary.trim().length > 0
+            ? ` · ${compactTicketSummary(ticket.summary)}`
+            : "";
+        return `#${ticket.number} [${ticket.status}] ${ticket.title}${summary}`;
+      });
+      const block = ["<bot_tickets>", ...lines, "</bot_tickets>"].join("\n");
+      if (lastTicketBoardByBot.get(session.botId) === block) return null;
+      lastTicketBoardByBot.set(session.botId, block);
+      return block;
+    });
 
     const sessionForThread: BotPlatformHooks["Service"]["sessionForThread"] = (threadId) =>
       sessions.getSessionByThreadId(threadId);
@@ -467,8 +553,9 @@ export const layerHooks = Layer.effect(
         lastWorkspaceSnapshotByThread.set(threadId, workspaceSnapshot);
         workspaceDelta = workspaceSnapshot;
       }
-      if (memoryContext === null && workspaceDelta === null) return null;
-      const combinedText = [workspaceDelta, memoryContext?.text]
+      const ticketDelta = yield* ticketContextFor(session.value);
+      if (memoryContext === null && workspaceDelta === null && ticketDelta === null) return null;
+      const combinedText = [workspaceDelta, ticketDelta, memoryContext?.text]
         .filter((part): part is string => part !== null && part !== undefined && part.length > 0)
         .join("\n\n");
       if (memoryContext !== null) {
@@ -566,6 +653,7 @@ export const layerHooks = Layer.effect(
         threadId: ThreadId,
       ) {
         lastWorkspaceSnapshotByThread.delete(threadId);
+        lastTicketContextByThread.delete(threadId);
         yield* memory.markContextReset(threadId);
       }),
       consumePendingFreshContext: Effect.fn("BotPlatformHooks.consumePendingFreshContext")(
@@ -578,6 +666,31 @@ export const layerHooks = Layer.effect(
         },
       ),
       recordCompletedTurn,
+      syncModelFromThread: Effect.fn("BotPlatformHooks.syncModelFromThread")(function* (input: {
+        readonly threadId: ThreadId;
+        readonly modelSelection: ModelSelection;
+      }) {
+        const session = yield* sessions.getSessionByThreadId(input.threadId);
+        if (Option.isNone(session)) return;
+        // Only the bot's live Main thread owns `bot.modelSelection`. A model switch inside a
+        // Ticket or Routine side session is temporary and must never rewrite the saved engine.
+        if (session.value.kind !== "main" || session.value.endedAt !== null) return;
+        const bot = yield* registry.getBot(session.value.botId);
+        if (
+          bot.modelSelection !== null &&
+          sameModelSelection(bot.modelSelection, input.modelSelection)
+        ) {
+          // Already in sync: returning here breaks the Bot -> Main -> Bot echo loop.
+          return;
+        }
+        yield* registry.updateBot({
+          botId: bot.id,
+          modelSelection: input.modelSelection,
+        });
+        if (Option.isSome(eventsOption)) {
+          yield* eventsOption.value.publish({ type: "botsChanged" });
+        }
+      }),
       recordWorkerThreadMilestone: Effect.fn("BotPlatformHooks.recordWorkerThreadMilestone")(
         function* (input) {
           // Worker threads are ordinary non-bot threads; routine side sessions settle their own
@@ -647,6 +760,7 @@ export const layerHooks = Layer.effect(
                   botId: worker.botId,
                   workerThreadId: input.threadId,
                   projectId: worker.projectId,
+                  ownerThreadId: worker.ownerThreadId,
                   purpose: worker.purpose,
                   state: input.state,
                   summary: effectiveSummary,
@@ -887,6 +1001,11 @@ export const makeBotSystemMcpRuntime = (input: {
   readonly playbooks?: BotPlaybookServiceModule.BotPlaybookService["Service"];
   readonly decisions?: BotDecisionServiceModule.BotDecisionService["Service"];
   readonly loops?: BotLoopServiceModule.BotLoopService["Service"];
+  /**
+   * Internal ticket tools, supplied by `BotPlatformServer` because creating and steering a ticket
+   * needs thread launch, queueing, and milestone publishing. Absent in bot-core-only rigs.
+   */
+  readonly tickets?: BotSystemMcpRuntime["tickets"] | undefined;
   readonly events?: BotPlatformEventBus["Service"];
   readonly workContext?: BotSystemMcpRuntime["workContext"];
   readonly usageLog?: BotUsageLogServiceModule.BotUsageLogService["Service"];
@@ -1299,13 +1418,14 @@ export const makeBotSystemMcpRuntime = (input: {
               .pipe(
                 Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void),
               ),
-          workerTrack: ({ botId, workerThreadId, projectId, purpose }) =>
+          workerTrack: ({ botId, workerThreadId, projectId, purpose, callerThreadId }) =>
             input
               .loops!.trackWorkerThread({
                 botId,
                 workerThreadId: workerThreadId as never,
                 ...(projectId === undefined ? {} : { projectId: projectId as never }),
                 purpose: purpose as never,
+                ...(callerThreadId === undefined ? {} : { callerThreadId }),
               })
               .pipe(
                 Effect.tap(() => input.events?.publish({ type: "loopsChanged" }) ?? Effect.void),
@@ -1316,6 +1436,7 @@ export const makeBotSystemMcpRuntime = (input: {
               ...(activeOnly === undefined ? {} : { activeOnly }),
             }),
         }),
+    ...(input.tickets === undefined ? {} : { tickets: input.tickets }),
     ...(input.workContext === undefined ? {} : { workContext: input.workContext }),
   };
 };

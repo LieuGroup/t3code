@@ -8,7 +8,9 @@ import {
   BotMemoryFactId,
   BotMcpConnectionId,
   BotSectionId,
+  BotSessionId,
   BotSignInCardId,
+  BotTicketId,
   CLIENT_GUARDED_RPC_SCOPES,
   EnvironmentId,
   ThreadId,
@@ -23,6 +25,7 @@ import {
   type BotProfile,
   type BotSection,
   type BotSignInCard,
+  type BotTicket,
   type ClientGuardedRpcTag,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -667,6 +670,136 @@ describe("createBotPlatformEnvironmentAtoms", () => {
       );
       expect(afterDelete).toEqual({ playbooks: [] });
       expect(botsListCalls).toBe(botsListCallsBefore);
+    }),
+  );
+
+  it.effect("refreshes ticket queries on ticketsChanged/botsChanged push and local mutations", () =>
+    Effect.gen(function* () {
+      const botId = BotId.make("bot-tickets");
+      const ticketId = BotTicketId.make("ticket-1");
+      const makeTicket = (overrides: Partial<BotTicket> = {}): BotTicket => ({
+        id: ticketId,
+        botId,
+        number: 1,
+        title: "Sync the main model",
+        brief: "Mirror composer switches back onto the bot profile.",
+        status: "running",
+        sessionId: BotSessionId.make("session-1"),
+        threadId: ThreadId.make("thread-ticket-1"),
+        parentThreadId: null,
+        summary: null,
+        unread: false,
+        createdAt: iso,
+        updatedAt: iso,
+        closedAt: null,
+        ...overrides,
+      });
+
+      let tickets: ReadonlyArray<BotTicket> = [];
+      let botsListCalls = 0;
+      const pushEvents = yield* Queue.unbounded<BotPlatformPushEvent>();
+      const client = {
+        [BOT_PLATFORM_WS_METHODS.botsList]: vi.fn(() =>
+          Effect.sync(() => {
+            botsListCalls += 1;
+            return { bots: [] as ReadonlyArray<BotProfile> };
+          }),
+        ),
+        [BOT_PLATFORM_WS_METHODS.ticketsList]: vi.fn(() => Effect.sync(() => ({ tickets }))),
+        [BOT_PLATFORM_WS_METHODS.ticketsCreate]: vi.fn(() =>
+          Effect.succeed({ ticket: makeTicket() }),
+        ),
+        [BOT_PLATFORM_WS_METHODS.ticketsUpdate]: vi.fn(() =>
+          Effect.succeed({ ticket: makeTicket({ status: "done", unread: true }) }),
+        ),
+        [BOT_PLATFORM_WS_METHODS.ticketsMarkRead]: vi.fn(() =>
+          Effect.succeed({ ticket: makeTicket({ unread: false }) }),
+        ),
+        [BOT_PLATFORM_WS_METHODS.subscribe]: vi.fn(() => Stream.fromQueue(pushEvents)),
+      };
+      const supervisor = {
+        target: new BearerConnectionTarget({
+          environmentId: env,
+          label: "Test",
+          connectionId: "test",
+        }),
+        session: yield* SubscriptionRef.make(Option.some({ client } as unknown as RpcSession)),
+        state: yield* SubscriptionRef.make({
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "connected" as const,
+        }),
+      } as EnvironmentSupervisor["Service"];
+      const runtime = Atom.runtime(
+        Layer.succeed(EnvironmentRegistry, {
+          run: (_id: EnvironmentId, effect: Effect.Effect<unknown>) =>
+            Effect.provideService(effect, EnvironmentSupervisor, supervisor),
+          runStream: (_id: EnvironmentId, stream: Stream.Stream<unknown>) =>
+            Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+          followStream: (_id: EnvironmentId, stream: Stream.Stream<unknown>) =>
+            Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+        } as unknown as EnvironmentRegistry["Service"]),
+      );
+
+      const atoms = createBotPlatformEnvironmentAtoms(runtime);
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      registry.mount(sessions(env));
+      registry.set(
+        sessions(env),
+        AsyncResult.success(grant([AuthOrchestrationReadScope, AuthOrchestrationOperateScope])),
+      );
+
+      const botsList = atoms.botsList({ environmentId: env, input: {} });
+      const ticketsList = atoms.ticketsList({ environmentId: env, input: { botId } });
+      registry.mount(botsList);
+      registry.mount(ticketsList);
+
+      const ticketViews = yield* Queue.unbounded<{
+        readonly tickets: ReadonlyArray<BotTicket>;
+      }>();
+      registry.subscribe(ticketsList, (result) => {
+        if (AsyncResult.isSuccess(result) && !result.waiting) {
+          Queue.offerUnsafe(ticketViews, result.value);
+        }
+      });
+
+      expect(yield* Queue.take(ticketViews)).toEqual({ tickets: [] });
+
+      // A ticketsChanged push refreshes the board without touching the bot roster query.
+      const botsListCallsBefore = botsListCalls;
+      tickets = [makeTicket()];
+      yield* Queue.offer(pushEvents, { type: "ticketsChanged" });
+      const afterTicketPush = yield* Queue.take(ticketViews).pipe(
+        Effect.repeat({ until: (page) => page.tickets.length === 1 }),
+      );
+      expect(afterTicketPush.tickets[0]?.title).toBe("Sync the main model");
+      expect(botsListCalls).toBe(botsListCallsBefore);
+
+      // botsChanged also invalidates the board: ticket mutations publish both topics.
+      tickets = [makeTicket({ status: "needs_input", unread: true })];
+      yield* Queue.offer(pushEvents, { type: "botsChanged" });
+      const afterBotPush = yield* Queue.take(ticketViews).pipe(
+        Effect.repeat({ until: (page) => page.tickets[0]?.status === "needs_input" }),
+      );
+      expect(afterBotPush.tickets[0]?.unread).toBe(true);
+
+      // Local commands invalidate the same query without a server push.
+      tickets = [makeTicket({ status: "done", unread: true })];
+      yield* atoms.ticketsUpdate.run(registry, {
+        environmentId: env,
+        input: { ticketId, status: "done" },
+      });
+      const afterUpdate = yield* Queue.take(ticketViews).pipe(
+        Effect.repeat({ until: (page) => page.tickets[0]?.status === "done" }),
+      );
+      expect(afterUpdate.tickets[0]?.status).toBe("done");
+
+      tickets = [makeTicket({ status: "done", unread: false })];
+      yield* atoms.ticketsMarkRead.run(registry, { environmentId: env, input: { ticketId } });
+      const afterMarkRead = yield* Queue.take(ticketViews).pipe(
+        Effect.repeat({ until: (page) => page.tickets[0]?.unread === false }),
+      );
+      expect(afterMarkRead.tickets[0]?.unread).toBe(false);
     }),
   );
 });

@@ -1,3 +1,4 @@
+// @effect-diagnostics anyUnknownInErrorContext:off -- the MCP runtime adapter exposes opaque error channels by design, and these tests assert on its results directly.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -27,6 +28,7 @@ import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as BotMcpConnectionsService from "@t3tools/bot-core/mcp/connections";
 import * as BotMcpCredentialStore from "@t3tools/bot-core/mcp/credential-store";
@@ -38,6 +40,7 @@ import * as BotLoopService from "@t3tools/bot-core/loops/BotLoopService";
 import * as BotMemoryReviewer from "@t3tools/bot-core/memory/BotMemoryReviewer";
 import * as BotMemoryService from "@t3tools/bot-core/memory/BotMemoryService";
 import * as BotPlaybookService from "@t3tools/bot-core/playbooks/BotPlaybookService";
+import * as BotTicketService from "@t3tools/bot-core/tickets/BotTicketService";
 import * as BotRegistryService from "@t3tools/bot-core/registry/BotRegistryService";
 import * as BotSessionService from "@t3tools/bot-core/sessions/BotSessionService";
 import * as BotUsageLogService from "@t3tools/bot-core/telemetry/BotUsageLogService";
@@ -95,6 +98,7 @@ const servicesLayer = (rootDir: string) => {
     BotLoopService.layer,
     BotMemoryService.layer,
     BotPlaybookService.layer,
+    BotTicketService.layer,
     BotMcpConnectionsService.layer({ redirectUri: "http://127.0.0.1:13773/bot/oauth/callback" }),
     BotUsageLogService.layer,
   ).pipe(Layer.provideMerge(base));
@@ -108,6 +112,7 @@ type TestServices =
   | BotLoopService.BotLoopService
   | BotMemoryService.BotMemoryService
   | BotPlaybookService.BotPlaybookService
+  | BotTicketService.BotTicketService
   | BotMcpConnectionsService.BotMcpConnectionsService
   | BotUsageLogService.BotUsageLogService
   | FileSystem.FileSystem;
@@ -165,6 +170,7 @@ const serverServicesLayer = (rootDir: string) => {
     BotLoopService.layer,
     BotMemoryService.layer,
     BotPlaybookService.layer,
+    BotTicketService.layer,
     reviewer,
     BotMcpConnectionsService.layer({ redirectUri: "http://127.0.0.1:13773/bot/oauth/callback" }),
     BotUsageLogService.layer.pipe(
@@ -311,7 +317,7 @@ describe("BotPlatform server integration", () => {
         assert.strictEqual(listReply.status, 200);
         const tools = (listReply.body as { result: { tools: Array<{ name: string }> } }).result
           .tools;
-        assert.strictEqual(tools.length, 15);
+        assert.strictEqual(tools.length, 20);
         assert.include(
           tools.map((tool) => tool.name),
           "bot_playbook",
@@ -567,6 +573,23 @@ describe("BotPlatform server integration", () => {
       requiredScopeForRpcMethod(BOT_PLATFORM_WS_METHODS.usageSummary),
       AuthOrchestrationReadScope,
     );
+    // Internal tickets: reads are read-scope, mutations are operate-scope.
+    assert.strictEqual(
+      CLIENT_GUARDED_RPC_SCOPES[BOT_PLATFORM_WS_METHODS.ticketsList],
+      AuthOrchestrationReadScope,
+    );
+    assert.strictEqual(
+      requiredScopeForRpcMethod(BOT_PLATFORM_WS_METHODS.ticketsList),
+      AuthOrchestrationReadScope,
+    );
+    for (const method of [
+      BOT_PLATFORM_WS_METHODS.ticketsCreate,
+      BOT_PLATFORM_WS_METHODS.ticketsUpdate,
+      BOT_PLATFORM_WS_METHODS.ticketsMarkRead,
+    ] as const) {
+      assert.strictEqual(CLIENT_GUARDED_RPC_SCOPES[method], AuthOrchestrationOperateScope, method);
+      assert.strictEqual(requiredScopeForRpcMethod(method), AuthOrchestrationOperateScope, method);
+    }
   });
 
   it.effect("records usage events end-to-end with scrubbed payloads and a NDJSON mirror", () =>
@@ -1396,5 +1419,389 @@ describe("BotPlatform server integration", () => {
           );
         }),
       ),
+  );
+
+  it.effect(
+    "syncs the composer model back onto the bot, guards the echo loop, and ignores side sessions",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const rootDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-bot-model-sync-test-",
+        });
+        const dispatched: Array<{ readonly type: string; readonly threadId?: ThreadId }> = [];
+        const liveShells = new Map<
+          ThreadId,
+          {
+            readonly id: ThreadId;
+            readonly projectId: ProjectId;
+            readonly deletedAt: null;
+            readonly archivedAt: string | null;
+            readonly activeRunId: null;
+            readonly providerInstanceId: ProviderInstanceId;
+            modelSelection: { instanceId: ProviderInstanceId; model: string };
+          }
+        >();
+        const orchestrationMocks = Layer.mergeAll(
+          Layer.succeed(ProjectService.ProjectService, {
+            bootstrap: (input: { readonly projectId: ProjectId }) =>
+              Effect.succeed({ project: { id: input.projectId } }),
+          } as unknown as ProjectService.ProjectService["Service"]),
+          Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+            launch: () =>
+              Effect.sync(() => ({ threadId: ThreadId.make("thread:launched-model-sync") })),
+          } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]),
+          Layer.succeed(ThreadManagementService.ThreadManagementService, {
+            sendToThread: () => Effect.succeed({}),
+            dispatch: (command: { readonly type: string; readonly threadId?: ThreadId }) =>
+              Effect.sync(() => {
+                dispatched.push(command);
+                return { sequence: 1 };
+              }),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+          Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+            getThreadShell: (threadId: ThreadId) =>
+              Effect.succeed(liveShells.get(threadId) ?? null),
+            getShellSnapshot: () => Effect.succeed({ threads: [] }),
+            getThreadRecords: () => Effect.succeed({ messages: [], runtimeRequests: [] }),
+          } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+        );
+        const fullLayer = serverServicesLayer(rootDir).pipe(Layer.provideMerge(orchestrationMocks));
+
+        yield* Effect.gen(function* () {
+          const server = yield* BotPlatformServer;
+          const hooks = yield* BotPlatformHooks;
+          const registry = yield* BotRegistryService.BotRegistryService;
+          const sessions = yield* BotSessionService.BotSessionService;
+
+          const initialModel = {
+            instanceId: ProviderInstanceId.make("pi"),
+            model: "hpc/qwen4-35b-a3b",
+          };
+          const bot = (yield* registry.createBot({
+            name: "Model Sync",
+            modelSelection: initialModel,
+          })).bot;
+
+          const mainThreadId = ThreadId.make("thread:main-model-sync");
+          liveShells.set(mainThreadId, {
+            id: mainThreadId,
+            projectId: ProjectId.make(`project:bot:${bot.id}`),
+            deletedAt: null,
+            archivedAt: null,
+            activeRunId: null,
+            providerInstanceId: ProviderInstanceId.make("pi"),
+            modelSelection: initialModel,
+          });
+          yield* sessions.startNewSession({ botId: bot.id, threadId: mainThreadId, title: "Main" });
+
+          // 1. A composer switch on Main reaches `bot.modelSelection`.
+          const switched = {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-5-5",
+            options: [{ id: "thinking", value: "high" }],
+          };
+          yield* hooks.syncModelFromThread({ threadId: mainThreadId, modelSelection: switched });
+          const afterSwitch = yield* registry.getBot(bot.id);
+          assert.strictEqual(afterSwitch.modelSelection?.instanceId, "claudeAgent");
+          assert.strictEqual(afterSwitch.modelSelection?.model, "claude-opus-5-5");
+          assert.deepStrictEqual(afterSwitch.modelSelection?.options, [
+            { id: "thinking", value: "high" },
+          ]);
+
+          // 2. Repeating the same switch is a no-op (no echo loop, no extra write).
+          yield* hooks.syncModelFromThread({ threadId: mainThreadId, modelSelection: switched });
+          const afterRepeat = yield* registry.getBot(bot.id);
+          assert.strictEqual(afterRepeat.updatedAt, afterSwitch.updatedAt);
+
+          // 3. Bot -> Main dispatch is skipped when the shell already shows that model.
+          liveShells.set(mainThreadId, {
+            ...liveShells.get(mainThreadId)!,
+            modelSelection: switched,
+          });
+          yield* server.botsUpdate({ botId: bot.id, modelSelection: switched });
+          assert.deepStrictEqual(dispatched, []);
+
+          // 4. A different model does dispatch to the Main thread.
+          const nextModel = {
+            instanceId: ProviderInstanceId.make("pi"),
+            model: "hpc-deepseek/deepseek-v4.1-flash",
+          };
+          yield* server.botsUpdate({ botId: bot.id, modelSelection: nextModel });
+          assert.strictEqual(dispatched.length, 1);
+          assert.strictEqual(dispatched[0]?.type, "thread.model-selection.set");
+          assert.strictEqual(dispatched[0]?.threadId, mainThreadId);
+
+          // 5. A model switch inside a Ticket side session never rewrites the bot profile.
+          const ticketThreadId = ThreadId.make("thread:ticket-model-sync");
+          yield* sessions.attachSideSession({
+            botId: bot.id,
+            threadId: ticketThreadId,
+            title: "Ticket work",
+          });
+          const beforeSideSwitch = yield* registry.getBot(bot.id);
+          yield* hooks.syncModelFromThread({
+            threadId: ticketThreadId,
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("antigravity"),
+              model: "neon-pro",
+            },
+          });
+          const afterSideSwitch = yield* registry.getBot(bot.id);
+          assert.strictEqual(afterSideSwitch.modelSelection?.instanceId, "pi");
+          assert.strictEqual(afterSideSwitch.updatedAt, beforeSideSwitch.updatedAt);
+        }).pipe(Effect.provide(fullLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "creates, lists, reads, steers, and closes internal tickets with thread-scoped wakeups",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const rootDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-bot-ticket-test-",
+        });
+        const sentMessages: Array<{ readonly threadId: ThreadId; readonly text: string }> = [];
+        const publishedMilestones: Array<MilestoneEvent> = [];
+        const liveShells = new Map<
+          ThreadId,
+          {
+            readonly id: ThreadId;
+            readonly projectId: ProjectId;
+            readonly deletedAt: null;
+            readonly archivedAt: string | null;
+            readonly activeRunId: null;
+            readonly providerInstanceId: ProviderInstanceId;
+          }
+        >();
+        let launchedCounter = 0;
+        const orchestrationMocks = Layer.mergeAll(
+          Layer.succeed(ProjectService.ProjectService, {
+            bootstrap: (input: { readonly projectId: ProjectId }) =>
+              Effect.succeed({ project: { id: input.projectId } }),
+          } as unknown as ProjectService.ProjectService["Service"]),
+          Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+            launch: (input: { readonly projectId: ProjectId }) =>
+              Effect.sync(() => {
+                launchedCounter += 1;
+                const threadId = ThreadId.make(`thread:ticket-launched-${launchedCounter}`);
+                liveShells.set(threadId, {
+                  id: threadId,
+                  projectId: input.projectId,
+                  deletedAt: null,
+                  archivedAt: null,
+                  activeRunId: null,
+                  providerInstanceId: ProviderInstanceId.make("pi"),
+                });
+                return { threadId };
+              }),
+          } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]),
+          Layer.succeed(ThreadManagementService.ThreadManagementService, {
+            sendToThread: (input: { readonly threadId: ThreadId; readonly text: string }) =>
+              Effect.sync(() => {
+                sentMessages.push({ threadId: input.threadId, text: input.text });
+                return {};
+              }),
+            dispatch: () => Effect.succeed({ sequence: 1 }),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+          Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+            getThreadShell: (threadId: ThreadId) =>
+              Effect.succeed(liveShells.get(threadId) ?? null),
+            getShellSnapshot: () => Effect.succeed({ threads: [] }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  { role: "user", text: "start" },
+                  { role: "assistant", text: "working on it" },
+                ],
+                runtimeRequests: [],
+              }),
+          } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+          Layer.succeed(MilestoneHub.MilestoneHub, {
+            publish: (event: MilestoneEvent) =>
+              Effect.sync(() => {
+                publishedMilestones.push(event);
+              }),
+          } as unknown as MilestoneHub.MilestoneHub["Service"]),
+        );
+        const fullLayer = serverServicesLayer(rootDir).pipe(Layer.provideMerge(orchestrationMocks));
+
+        yield* Effect.gen(function* () {
+          const server = yield* BotPlatformServer;
+          const hooks = yield* BotPlatformHooks;
+          const registry = yield* BotRegistryService.BotRegistryService;
+          const sessions = yield* BotSessionService.BotSessionService;
+          const loops = yield* BotLoopService.BotLoopService;
+
+          const bot = (yield* registry.createBot({
+            name: "Ticket Runner",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("pi"),
+              model: "hpc-deepseek/deepseek-v4.1-flash",
+            },
+          })).bot;
+
+          const mainThreadId = ThreadId.make("thread:main-ticket-1");
+          liveShells.set(mainThreadId, {
+            id: mainThreadId,
+            projectId: ProjectId.make(`project:bot:${bot.id}`),
+            deletedAt: null,
+            archivedAt: null,
+            activeRunId: null,
+            providerInstanceId: ProviderInstanceId.make("pi"),
+          });
+          yield* sessions.startNewSession({ botId: bot.id, threadId: mainThreadId, title: "Main" });
+
+          // 1. Create: a dedicated thread, side session, running ticket, and an execution prompt.
+          const created = yield* server.ticketsCreate({
+            botId: bot.id,
+            title: "Parallel migration",
+            brief: "Move the schema in one pass.",
+          });
+          assert.strictEqual(created.ticket.number, 1);
+          assert.strictEqual(created.ticket.status, "running");
+          assert.strictEqual(created.ticket.threadId, ThreadId.make("thread:ticket-launched-1"));
+          assert.strictEqual(created.ticket.parentThreadId, null);
+          assert.isNull(created.ticket.closedAt);
+          const ticketSession = yield* sessions.getSessionByThreadId(created.ticket.threadId);
+          assert.isTrue(Option.isSome(ticketSession));
+          if (Option.isSome(ticketSession)) {
+            assert.strictEqual(ticketSession.value.kind, "side");
+            assert.strictEqual(ticketSession.value.id, created.ticket.sessionId);
+          }
+          assert.strictEqual(sentMessages.length, 1);
+          assert.strictEqual(sentMessages[0]?.threadId, created.ticket.threadId);
+          assert.include(sentMessages[0]?.text ?? "", "[Internal Ticket #1: Parallel migration]");
+          assert.include(sentMessages[0]?.text ?? "", "Move the schema in one pass.");
+          assert.include(sentMessages[0]?.text ?? "", "bot_ticket_update");
+
+          // 2. List + read through the MCP runtime, defaulting to the calling thread's ticket.
+          const listed = yield* server.ticketsList({ botId: bot.id });
+          assert.deepStrictEqual(
+            listed.tickets.map((ticket) => ticket.number),
+            [1],
+          );
+          const read = (yield* server.botMcpRuntime
+            .tickets!.read({
+              botId: bot.id,
+              callerThreadId: created.ticket.threadId,
+            })
+            .pipe(Effect.orDie)) as {
+            readonly ticket: { readonly number: number };
+            readonly recentMessages: ReadonlyArray<{ readonly role: string }>;
+          };
+          assert.strictEqual(read.ticket.number, 1);
+          assert.strictEqual(read.recentMessages.length, 2);
+
+          // 3. Send: queues a follow-up into the ticket thread and keeps it running.
+          const sent = (yield* server.botMcpRuntime
+            .tickets!.send({
+              botId: bot.id,
+              callerThreadId: created.ticket.threadId,
+              message: "Also update the fixtures.",
+            })
+            .pipe(Effect.orDie)) as {
+            readonly queued: boolean;
+            readonly ticket: { readonly status: string };
+          };
+          assert.isTrue(sent.queued);
+          assert.strictEqual(sent.ticket.status, "running");
+          assert.strictEqual(sentMessages.at(-1)?.threadId, created.ticket.threadId);
+          assert.include(sentMessages.at(-1)?.text ?? "", "Also update the fixtures.");
+
+          // 4. A worker dispatched from the ticket wakes the ticket thread, never Main.
+          const workerThreadId = ThreadId.make("thread:ticket-worker-1");
+          yield* loops.trackWorkerThread({
+            botId: bot.id,
+            workerThreadId,
+            purpose: "edit the migration files",
+            callerThreadId: created.ticket.threadId,
+          });
+          const trackedWorker = (yield* loops.listTrackedWorkers({ botId: bot.id })).find(
+            (worker) => worker.workerThreadId === workerThreadId,
+          );
+          assert.strictEqual(trackedWorker?.ownerThreadId, created.ticket.threadId);
+
+          const beforeWakeup = sentMessages.length;
+          yield* hooks.recordWorkerThreadMilestone({
+            threadId: workerThreadId,
+            state: "completed",
+            summary: "migration applied",
+          });
+          // Wakeups are batched behind a short delay before flushing to the owning thread.
+          yield* TestClock.adjust("2 seconds");
+          assert.strictEqual(sentMessages.length, beforeWakeup + 1);
+          const wakeup = sentMessages.at(-1);
+          assert.strictEqual(wakeup?.threadId, created.ticket.threadId);
+          assert.include(wakeup?.text ?? "", "[Worker update]");
+          assert.include(wakeup?.text ?? "", "migration applied");
+          assert.isFalse(
+            sentMessages.some(
+              (message) =>
+                message.threadId === mainThreadId && message.text.includes("[Worker update]"),
+            ),
+          );
+
+          // 5. `done` stays quiet in Main; the ticket just turns unread.
+          const doneTicket = (yield* server.botMcpRuntime
+            .tickets!.update({
+              botId: bot.id,
+              callerThreadId: created.ticket.threadId,
+              status: "done",
+              summary: "Migration shipped.",
+            })
+            .pipe(Effect.orDie)) as {
+            readonly ticket: { readonly status: string; readonly unread: boolean };
+          };
+          assert.strictEqual(doneTicket.ticket.status, "done");
+          assert.isTrue(doneTicket.ticket.unread);
+          assert.isFalse(sentMessages.some((message) => message.threadId === mainThreadId));
+
+          // 6. `needs_input` notifies Main and fires the mobile push milestone.
+          const second = yield* server.ticketsCreate({
+            botId: bot.id,
+            title: "Needs a decision",
+            autoStart: false,
+          });
+          assert.strictEqual(second.ticket.status, "open");
+          const needsInput = (yield* server.botMcpRuntime
+            .tickets!.update({
+              botId: bot.id,
+              callerThreadId: second.ticket.threadId,
+              status: "needs_input",
+              summary: "Pick a rollout window.",
+            })
+            .pipe(Effect.orDie)) as { readonly ticket: { readonly unread: boolean } };
+          assert.isTrue(needsInput.ticket.unread);
+          const mainNotice = sentMessages.find(
+            (message) => message.threadId === mainThreadId && message.text.includes("[Ticket #2"),
+          );
+          assert.isDefined(mainNotice);
+          assert.include(mainNotice?.text ?? "", "needs input");
+          assert.include(mainNotice?.text ?? "", "Pick a rollout window.");
+          assert.isTrue(
+            publishedMilestones.some(
+              (event) =>
+                event.type === "thread.needs_input" &&
+                event.threadId === second.ticket.threadId &&
+                event.kind === "user_input",
+            ),
+          );
+          assert.strictEqual((yield* registry.getBot(bot.id)).unread, true);
+
+          // 7. Mark read + close via the WS RPC surface.
+          const markedRead = yield* server.ticketsMarkRead({ ticketId: second.ticket.id });
+          assert.isFalse(markedRead.ticket.unread);
+          const closed = yield* server.ticketsUpdate({
+            ticketId: second.ticket.id,
+            status: "cancelled",
+          });
+          assert.strictEqual(closed.ticket.status, "cancelled");
+          assert.isNotNull(closed.ticket.closedAt);
+          const activeOnly = yield* server.ticketsList({ botId: bot.id, includeClosed: false });
+          assert.deepStrictEqual(activeOnly.tickets, []);
+        }).pipe(Effect.provide(fullLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -286,6 +286,7 @@ interface BotTrackedWorkerRow {
   readonly state: string;
   readonly callback_delivered_at: string | null;
   readonly last_summary: string | null;
+  readonly owner_thread_id?: string | null;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -347,6 +348,7 @@ const decodeTrackedWorkerRow = Effect.fnUntraced(function* (row: BotTrackedWorke
     botId: row.bot_id,
     workerThreadId: row.worker_thread_id,
     projectId: row.project_id,
+    ownerThreadId: row.owner_thread_id ?? null,
     purpose: row.purpose,
     state: row.state,
     callbackDeliveredAt: row.callback_delivered_at,
@@ -1133,10 +1135,10 @@ const make = Effect.gen(function* () {
       yield* sql`
         INSERT INTO bot_tracked_workers (
           bot_id, worker_thread_id, project_id, purpose, state, callback_delivered_at,
-          last_summary, created_at, updated_at
+          last_summary, owner_thread_id, created_at, updated_at
         ) VALUES (
           ${input.botId}, ${input.workerThreadId}, ${input.projectId ?? null}, ${input.purpose},
-          'running', NULL, NULL, ${now}, ${now}
+          'running', NULL, NULL, ${input.callerThreadId ?? null}, ${now}, ${now}
         )
         ON CONFLICT (bot_id, worker_thread_id) DO UPDATE SET
           project_id = excluded.project_id,
@@ -1144,6 +1146,7 @@ const make = Effect.gen(function* () {
           state = 'running',
           callback_delivered_at = NULL,
           last_summary = NULL,
+          owner_thread_id = excluded.owner_thread_id,
           updated_at = excluded.updated_at
       `;
       const rows = yield* sql<BotTrackedWorkerRow>`

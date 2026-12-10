@@ -79,6 +79,7 @@ function worker(
     botId: BotId.make(botId),
     workerThreadId: ThreadId.make(threadId),
     projectId: null,
+    ownerThreadId: null,
     purpose: threadId,
     state,
     callbackDeliveredAt: null,

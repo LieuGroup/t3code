@@ -39,6 +39,7 @@ interface BotPlatformPushRevisions {
   readonly decisionsChanged: number;
   readonly loopsChanged: number;
   readonly playbooksChanged: number;
+  readonly ticketsChanged: number;
 }
 
 const EMPTY_PUSH_REVISIONS: BotPlatformPushRevisions = {
@@ -50,6 +51,7 @@ const EMPTY_PUSH_REVISIONS: BotPlatformPushRevisions = {
   decisionsChanged: 0,
   loopsChanged: 0,
   playbooksChanged: 0,
+  ticketsChanged: 0,
 };
 
 const compareText = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
@@ -331,6 +333,8 @@ export function createBotPlatformEnvironmentAtoms<R, E>(
     decisionsChanged: topicRefreshTrigger(["decisionsChanged"]),
     loopsChanged: topicRefreshTrigger(["loopsChanged"]),
     playbooksChanged: topicRefreshTrigger(["playbooksChanged"]),
+    ticketsChanged: topicRefreshTrigger(["ticketsChanged"]),
+    ticketsOrBotsChanged: topicRefreshTrigger(["ticketsChanged", "botsChanged"]),
     connectionsOrSignInCardChanged: topicRefreshTrigger([
       "connectionsChanged",
       "signInCardChanged",
@@ -474,6 +478,11 @@ export function createBotPlatformEnvironmentAtoms<R, E>(
       "environment-data:bot-platform:playbooks:read",
       BOT_PLATFORM_WS_METHODS.playbooksRead,
       refreshTriggers.playbooksChanged,
+    ),
+    ticketsList: query(
+      "environment-data:bot-platform:tickets:list",
+      BOT_PLATFORM_WS_METHODS.ticketsList,
+      refreshTriggers.ticketsOrBotsChanged,
     ),
 
     botsCreate: command(
@@ -660,6 +669,21 @@ export function createBotPlatformEnvironmentAtoms<R, E>(
       "environment-command:bot-platform:playbooks:delete",
       BOT_PLATFORM_WS_METHODS.playbooksDelete,
       ["playbooksChanged"],
+    ),
+    ticketsCreate: command(
+      "environment-command:bot-platform:tickets:create",
+      BOT_PLATFORM_WS_METHODS.ticketsCreate,
+      ["ticketsChanged", "botsChanged"],
+    ),
+    ticketsUpdate: command(
+      "environment-command:bot-platform:tickets:update",
+      BOT_PLATFORM_WS_METHODS.ticketsUpdate,
+      ["ticketsChanged", "botsChanged"],
+    ),
+    ticketsMarkRead: command(
+      "environment-command:bot-platform:tickets:mark-read",
+      BOT_PLATFORM_WS_METHODS.ticketsMarkRead,
+      ["ticketsChanged"],
     ),
   };
 }

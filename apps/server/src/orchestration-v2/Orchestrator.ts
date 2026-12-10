@@ -18829,6 +18829,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         Effect.forkScoped,
       );
+    // A composer model switch on the bot's Main thread must reach `bot.modelSelection`, or Bot
+    // Setup and newly launched sessions/tickets keep using a stale engine. `syncModelFromThread`
+    // ignores side sessions and no-ops when already in sync, which breaks the echo loop.
+    for (const eventType of [
+      "thread.model-selection-updated",
+      "thread.provider-switched",
+    ] as const) {
+      yield* eventSink.stream({ afterSequence: terminalEventsAfterSequence, eventType }).pipe(
+        Stream.runForEach((stored) => {
+          const event = stored.event;
+          if (
+            event.type !== "thread.model-selection-updated" &&
+            event.type !== "thread.provider-switched"
+          ) {
+            return Effect.void;
+          }
+          return botPlatformHooks
+            .syncModelFromThread({
+              threadId: event.threadId,
+              modelSelection: event.payload.modelSelection,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }),
+        Effect.forkScoped,
+      );
+    }
   }
   // END LILBOT-HOOK
 

@@ -63,11 +63,18 @@ export const ensureBotLoopsSchema = Effect.fn("BotLoops.ensureSchema")(function*
       state TEXT NOT NULL CHECK (state IN ('running', 'waiting_approval', 'completed', 'failed', 'cancelled')),
       callback_delivered_at TEXT,
       last_summary TEXT,
+      owner_thread_id TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       PRIMARY KEY (bot_id, worker_thread_id)
     )
   `;
+  const workerColumns = yield* sql<{ readonly name: string }>`
+    PRAGMA table_info(bot_tracked_workers)
+  `;
+  if (!workerColumns.some((column) => column.name === "owner_thread_id")) {
+    yield* sql`ALTER TABLE bot_tracked_workers ADD COLUMN owner_thread_id TEXT`;
+  }
   yield* sql`
     CREATE INDEX IF NOT EXISTS bot_tracked_workers_thread
     ON bot_tracked_workers(worker_thread_id)

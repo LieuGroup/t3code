@@ -28,6 +28,8 @@ export const BotTriggerId = TrimmedNonEmptyString.pipe(Schema.brand("BotTriggerI
 export type BotTriggerId = typeof BotTriggerId.Type;
 export const BotLoopRunId = TrimmedNonEmptyString.pipe(Schema.brand("BotLoopRunId"));
 export type BotLoopRunId = typeof BotLoopRunId.Type;
+export const BotTicketId = TrimmedNonEmptyString.pipe(Schema.brand("BotTicketId"));
+export type BotTicketId = typeof BotTicketId.Type;
 export const BotUsageEventId = TrimmedNonEmptyString.pipe(Schema.brand("BotUsageEventId"));
 export type BotUsageEventId = typeof BotUsageEventId.Type;
 
@@ -1024,6 +1026,8 @@ export const BotTrackedWorker = Schema.Struct({
   botId: BotId,
   workerThreadId: ThreadId,
   projectId: Schema.NullOr(ProjectId),
+  /** The thread that dispatched this worker (a Main or Ticket thread); null when unknown. */
+  ownerThreadId: Schema.NullOr(ThreadId),
   purpose: TrimmedNonEmptyString,
   state: BotTrackedWorkerState,
   callbackDeliveredAt: Schema.NullOr(IsoDateTime),
@@ -1271,6 +1275,91 @@ export const BotPlaybooksDeleteResult = Schema.Struct({
 });
 export type BotPlaybooksDeleteResult = typeof BotPlaybooksDeleteResult.Type;
 
+export const BotTicketStatus = Schema.Literals([
+  "open",
+  "running",
+  "needs_input",
+  "done",
+  "failed",
+  "cancelled",
+]);
+export type BotTicketStatus = typeof BotTicketStatus.Type;
+
+/** Statuses that keep a ticket on the active board; the rest are closed. */
+export const BOT_TICKET_ACTIVE_STATUSES: ReadonlyArray<BotTicketStatus> = [
+  "needs_input",
+  "running",
+  "open",
+];
+
+export const BotTicket = Schema.Struct({
+  id: BotTicketId,
+  botId: BotId,
+  /** Per-bot 1-based sequential number, shown to users as `#1`, `#2`, ... */
+  number: Schema.Int,
+  title: TrimmedNonEmptyString,
+  brief: Schema.String,
+  status: BotTicketStatus,
+  sessionId: BotSessionId,
+  threadId: ThreadId,
+  parentThreadId: Schema.NullOr(ThreadId),
+  summary: Schema.NullOr(Schema.String),
+  unread: Schema.Boolean,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  closedAt: Schema.NullOr(IsoDateTime),
+});
+export type BotTicket = typeof BotTicket.Type;
+
+export const BotTicketsListInput = Schema.Struct({
+  botId: Schema.optional(BotId),
+  includeClosed: Schema.optional(Schema.Boolean),
+  limit: Schema.optional(BotMemoryListLimit),
+});
+export type BotTicketsListInput = typeof BotTicketsListInput.Type;
+
+export const BotTicketsListResult = Schema.Struct({
+  tickets: Schema.Array(BotTicket),
+});
+export type BotTicketsListResult = typeof BotTicketsListResult.Type;
+
+export const BotTicketsCreateInput = Schema.Struct({
+  botId: BotId,
+  title: TrimmedNonEmptyString,
+  brief: Schema.optional(Schema.String),
+  autoStart: Schema.optional(Schema.Boolean),
+});
+export type BotTicketsCreateInput = typeof BotTicketsCreateInput.Type;
+
+export const BotTicketsCreateResult = Schema.Struct({
+  ticket: BotTicket,
+});
+export type BotTicketsCreateResult = typeof BotTicketsCreateResult.Type;
+
+export const BotTicketsUpdateInput = Schema.Struct({
+  ticketId: BotTicketId,
+  title: Schema.optional(TrimmedNonEmptyString),
+  status: Schema.optional(BotTicketStatus),
+  summary: Schema.optional(Schema.NullOr(Schema.String)),
+  unread: Schema.optional(Schema.Boolean),
+});
+export type BotTicketsUpdateInput = typeof BotTicketsUpdateInput.Type;
+
+export const BotTicketsUpdateResult = Schema.Struct({
+  ticket: BotTicket,
+});
+export type BotTicketsUpdateResult = typeof BotTicketsUpdateResult.Type;
+
+export const BotTicketsMarkReadInput = Schema.Struct({
+  ticketId: BotTicketId,
+});
+export type BotTicketsMarkReadInput = typeof BotTicketsMarkReadInput.Type;
+
+export const BotTicketsMarkReadResult = Schema.Struct({
+  ticket: BotTicket,
+});
+export type BotTicketsMarkReadResult = typeof BotTicketsMarkReadResult.Type;
+
 export class BotPlatformError extends Schema.TaggedError<BotPlatformError>()("BotPlatformError", {
   detail: Schema.String,
 }) {
@@ -1339,6 +1428,10 @@ export const BOT_PLATFORM_WS_METHODS = {
   playbooksRead: "botPlatform.playbooks.read",
   playbooksSave: "botPlatform.playbooks.save",
   playbooksDelete: "botPlatform.playbooks.delete",
+  ticketsList: "botPlatform.tickets.list",
+  ticketsCreate: "botPlatform.tickets.create",
+  ticketsUpdate: "botPlatform.tickets.update",
+  ticketsMarkRead: "botPlatform.tickets.markRead",
   subscribe: "botPlatform.subscribe",
 } as const;
 export type BotPlatformWsMethod =
@@ -1353,6 +1446,7 @@ export const BOT_PLATFORM_PUSH_CHANNELS = {
   decisionsChanged: "botPlatform.decisions.changed",
   loopsChanged: "botPlatform.loops.changed",
   playbooksChanged: "botPlatform.playbooks.changed",
+  ticketsChanged: "botPlatform.tickets.changed",
 } as const;
 export type BotPlatformPushChannel =
   (typeof BOT_PLATFORM_PUSH_CHANNELS)[keyof typeof BOT_PLATFORM_PUSH_CHANNELS];
@@ -1366,6 +1460,7 @@ export const BotPlatformPushEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("decisionsChanged") }),
   Schema.Struct({ type: Schema.Literal("loopsChanged") }),
   Schema.Struct({ type: Schema.Literal("playbooksChanged") }),
+  Schema.Struct({ type: Schema.Literal("ticketsChanged") }),
 ]);
 export type BotPlatformPushEvent = typeof BotPlatformPushEvent.Type;
 
@@ -1441,5 +1536,9 @@ export const BotPlatformRpcSchemas = {
   playbooksRead: { input: BotPlaybooksReadInput, output: BotPlaybooksReadResult },
   playbooksSave: { input: BotPlaybooksSaveInput, output: BotPlaybooksSaveResult },
   playbooksDelete: { input: BotPlaybooksDeleteInput, output: BotPlaybooksDeleteResult },
+  ticketsList: { input: BotTicketsListInput, output: BotTicketsListResult },
+  ticketsCreate: { input: BotTicketsCreateInput, output: BotTicketsCreateResult },
+  ticketsUpdate: { input: BotTicketsUpdateInput, output: BotTicketsUpdateResult },
+  ticketsMarkRead: { input: BotTicketsMarkReadInput, output: BotTicketsMarkReadResult },
   subscribe: { input: Schema.Struct({}), output: BotPlatformPushEvent },
 } as const;

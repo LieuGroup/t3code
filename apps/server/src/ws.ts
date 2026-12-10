@@ -138,6 +138,7 @@ import {
   WsRpcGroup,
   BOT_PLATFORM_WS_METHODS,
   BotPlatformError,
+  type BotPlatformRpcSchemas,
 } from "@t3tools/contracts";
 import {
   HttpRouter,
@@ -1226,7 +1227,18 @@ const isOtherWsRpc = (rpc: ServerWsRpc): rpc is Exclude<ServerWsRpc, SplitWsRpc>
   !isSplitWsRpc(rpc);
 const serverWsRpcs = Array.from(ServerWsRpcGroup.requests.values());
 const SplitWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isSplitWsRpc));
-const OtherWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isOtherWsRpc));
+// BEGIN LILBOT-HOOK: bot-tickets-rpc-group
+// `RpcGroup.toHandlers` cost is handlers x RPCs, and `OtherWsRpcGroup` already sits at the edge of
+// TypeScript's instantiation limit: four more RPCs there degrade its requirements to `unknown`.
+// Bot ticket RPCs therefore get their own small group instead of joining `OtherWsRpcGroup`.
+type BotTicketWsRpc = Extract<ServerWsRpc, { readonly _tag: `botPlatform.tickets.${string}` }>;
+const isBotTicketWsRpc = (rpc: ServerWsRpc): rpc is BotTicketWsRpc =>
+  rpc._tag.startsWith("botPlatform.tickets.");
+const BotTicketWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isBotTicketWsRpc));
+const OtherWsRpcGroup = RpcGroup.make(
+  ...serverWsRpcs.filter((rpc) => isOtherWsRpc(rpc) && !isBotTicketWsRpc(rpc)),
+);
+// END LILBOT-HOOK
 function toAuthAccessStreamEvent(
   change: Exclude<
     PairingGrantStore.BootstrapCredentialChange | SessionStore.SessionCredentialChange,
@@ -2641,6 +2653,32 @@ export const layerWsRpc = (
         },
       ) as unknown as BotPlatformServer.BotPlatformServer["Service"];
       const botPlatform = Option.getOrElse(botPlatformOption, () => unavailableBotPlatform);
+      // Ticket handlers live in their own typed object: folding four more entries into the big
+      // `ServerWsRpcGroup.of({...})` literal pushes TypeScript past its instantiation depth limit.
+      const botTicketHandlers = {
+        [BOT_PLATFORM_WS_METHODS.ticketsList]: (
+          input: typeof BotPlatformRpcSchemas.ticketsList.input.Type,
+        ): Effect.Effect<typeof BotPlatformRpcSchemas.ticketsList.output.Type, BotPlatformError> =>
+          botPlatform.ticketsList(input),
+        [BOT_PLATFORM_WS_METHODS.ticketsCreate]: (
+          input: typeof BotPlatformRpcSchemas.ticketsCreate.input.Type,
+        ): Effect.Effect<
+          typeof BotPlatformRpcSchemas.ticketsCreate.output.Type,
+          BotPlatformError
+        > => botPlatform.ticketsCreate(input),
+        [BOT_PLATFORM_WS_METHODS.ticketsUpdate]: (
+          input: typeof BotPlatformRpcSchemas.ticketsUpdate.input.Type,
+        ): Effect.Effect<
+          typeof BotPlatformRpcSchemas.ticketsUpdate.output.Type,
+          BotPlatformError
+        > => botPlatform.ticketsUpdate(input),
+        [BOT_PLATFORM_WS_METHODS.ticketsMarkRead]: (
+          input: typeof BotPlatformRpcSchemas.ticketsMarkRead.input.Type,
+        ): Effect.Effect<
+          typeof BotPlatformRpcSchemas.ticketsMarkRead.output.Type,
+          BotPlatformError
+        > => botPlatform.ticketsMarkRead(input),
+      };
       // END LILBOT-HOOK
 
       const resolveSearchThreadInput = Effect.fn("ws.orchestrationV2.resolveSearchThreadInput")(
@@ -4790,6 +4828,7 @@ export const layerWsRpc = (
         [BOT_PLATFORM_WS_METHODS.playbooksRead]: (input) => botPlatform.playbooksRead(input),
         [BOT_PLATFORM_WS_METHODS.playbooksSave]: (input) => botPlatform.playbooksSave(input),
         [BOT_PLATFORM_WS_METHODS.playbooksDelete]: (input) => botPlatform.playbooksDelete(input),
+        ...botTicketHandlers,
         [BOT_PLATFORM_WS_METHODS.subscribe]: () => botPlatform.subscribe,
         // END LILBOT-HOOK
         [WS_METHODS.subscribeResourceTelemetry]: (_input) =>
@@ -4800,12 +4839,20 @@ export const layerWsRpc = (
           ),
       });
       const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
-      const otherHandlers: Pick<typeof handlers, Exclude<ServerWsRpc, SplitWsRpc>["_tag"]> =
-        handlers;
+      // BEGIN LILBOT-HOOK: bot-tickets-rpc-group
+      const otherHandlers: Pick<
+        typeof handlers,
+        Exclude<Exclude<ServerWsRpc, SplitWsRpc>, BotTicketWsRpc>["_tag"]
+      > = handlers;
+      const ticketHandlers: Pick<typeof handlers, BotTicketWsRpc["_tag"]> = handlers;
       return Context.merge(
-        yield* SplitWsRpcGroup.toHandlers(splitHandlers),
-        yield* OtherWsRpcGroup.toHandlers(otherHandlers),
+        Context.merge(
+          yield* SplitWsRpcGroup.toHandlers(splitHandlers),
+          yield* OtherWsRpcGroup.toHandlers(otherHandlers),
+        ),
+        yield* BotTicketWsRpcGroup.toHandlers(ticketHandlers),
       );
+      // END LILBOT-HOOK
     }),
   );
 

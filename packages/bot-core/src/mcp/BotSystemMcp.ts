@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off anyUnknownInErrorContext:off effectFnOpportunity:off -- per-bot tokens are plain HMAC digests, and the runtime adapter is a boundary over independently owned domain errors.
 import * as NodeCrypto from "node:crypto";
 
-import type { BotId } from "@t3tools/contracts";
+import { ThreadId, type BotId, type BotTicketStatus } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -49,6 +49,46 @@ export const verifyBotMcpToken = <Bot extends string>(
 };
 
 type RuntimeEffect = Effect.Effect<unknown, unknown, never>;
+
+/** Internal ticket tools exposed to a bot, backed by the host's ticket lifecycle. */
+export interface BotTicketMcpRuntime {
+  readonly create: (input: {
+    readonly botId: BotId;
+    readonly callerThreadId?: ThreadId | undefined;
+    readonly title: string;
+    readonly brief?: string | undefined;
+    readonly autoStart?: boolean | undefined;
+  }) => RuntimeEffect;
+  readonly list: (input: {
+    readonly botId: BotId;
+    readonly status?: BotTicketStatus | undefined;
+    readonly includeClosed?: boolean | undefined;
+    readonly limit?: number | undefined;
+  }) => RuntimeEffect;
+  readonly read: (input: {
+    readonly botId: BotId;
+    readonly callerThreadId?: ThreadId | undefined;
+    readonly ticketId?: string | undefined;
+    readonly number?: number | undefined;
+    readonly messageLimit?: number | undefined;
+  }) => RuntimeEffect;
+  readonly send: (input: {
+    readonly botId: BotId;
+    readonly callerThreadId?: ThreadId | undefined;
+    readonly ticketId?: string | undefined;
+    readonly number?: number | undefined;
+    readonly message: string;
+  }) => RuntimeEffect;
+  readonly update: (input: {
+    readonly botId: BotId;
+    readonly callerThreadId?: ThreadId | undefined;
+    readonly ticketId?: string | undefined;
+    readonly number?: number | undefined;
+    readonly status?: BotTicketStatus | undefined;
+    readonly summary?: string | undefined;
+    readonly title?: string | undefined;
+  }) => RuntimeEffect;
+}
 
 export interface BotSystemMcpRuntime {
   readonly memoryRecall: (input: {
@@ -179,11 +219,15 @@ export interface BotSystemMcpRuntime {
     readonly workerThreadId: string;
     readonly projectId?: string | undefined;
     readonly purpose: string;
+    /** The thread that dispatched this worker, so wakeups stay thread-scoped. */
+    readonly callerThreadId?: ThreadId | undefined;
   }) => RuntimeEffect;
   readonly workerList?: (input: {
     readonly botId: BotId;
     readonly activeOnly?: boolean | undefined;
   }) => RuntimeEffect;
+  /** Internal ticket tools; absent when the host cannot launch ticket threads. */
+  readonly tickets?: BotTicketMcpRuntime | undefined;
   readonly authorizeServiceCall?: (input: {
     readonly botId: BotId;
     readonly serviceKey: string;
@@ -400,6 +444,66 @@ const fullTools = [
     ),
   },
   {
+    name: "bot_ticket_create",
+    description:
+      "Create an internal ticket that owns a multi-step or parallel piece of work in its own dedicated thread, so this conversation stays free for new discussion. Set autoStart (default true) to begin executing immediately.",
+    inputSchema: objectSchema(
+      {
+        title: text,
+        brief: text,
+        autoStart: { type: "boolean" },
+      },
+      ["title"],
+    ),
+  },
+  {
+    name: "bot_ticket_list",
+    description:
+      "List this bot's internal tickets, active work first (needs_input, running, open) then closed ones.",
+    inputSchema: objectSchema({
+      status: {
+        type: "string",
+        enum: ["open", "running", "needs_input", "done", "failed", "cancelled"],
+      },
+      includeClosed: { type: "boolean" },
+      limit,
+    }),
+  },
+  {
+    name: "bot_ticket_read",
+    description:
+      "Read one internal ticket with its tracked workers and recent messages. Defaults to the ticket owned by the calling thread when no ticketId or number is given.",
+    inputSchema: objectSchema({
+      ticketId: text,
+      number: { type: "integer", minimum: 1 },
+      messageLimit: { type: "integer", minimum: 1, maximum: 50 },
+    }),
+  },
+  {
+    name: "bot_ticket_send",
+    description:
+      "Queue a follow-up instruction into a ticket's thread and mark the ticket running again. Defaults to the ticket owned by the calling thread.",
+    inputSchema: objectSchema(
+      { ticketId: text, number: { type: "integer", minimum: 1 }, message: text },
+      ["message"],
+    ),
+  },
+  {
+    name: "bot_ticket_update",
+    description:
+      "Update a ticket's status, title, or one-line summary. Inside a ticket thread this defaults to that ticket. Report done/needs_input/failed here so the user is notified.",
+    inputSchema: objectSchema({
+      ticketId: text,
+      number: { type: "integer", minimum: 1 },
+      status: {
+        type: "string",
+        enum: ["open", "running", "needs_input", "done", "failed", "cancelled"],
+      },
+      summary: text,
+      title: text,
+    }),
+  },
+  {
     name: "bot_service_search",
     description: "Search tools exposed by connected MCP services on demand.",
     inputSchema: objectSchema({ query: text, serviceKey: text, limit }),
@@ -495,6 +599,7 @@ const DECISION_ACTION_KINDS = ["mcp_tool", "launch_thread", "merge_pr", "deploy"
 const DECISION_RISKS = ["low", "medium", "high"];
 const DECISION_STATES = ["pending", "approved", "approved_auto", "tweaked", "rejected", "expired"];
 const TRIGGER_KINDS = ["interval", "fixed_time", "webhook", "worker_milestone"];
+const TICKET_STATUSES = ["open", "running", "needs_input", "done", "failed", "cancelled"];
 
 /** undefined when absent, null when present but not one of the allowed values. */
 const optionalEnum = (
@@ -587,6 +692,7 @@ export interface BotT3AppMcpBridge {
     readonly botId: BotId;
     readonly toolName: string;
     readonly arguments?: unknown;
+    readonly callerThreadId?: ThreadId | undefined;
   }) => Effect.Effect<BotMcpToolCallResult, unknown>;
 }
 
@@ -627,6 +733,18 @@ export const handleBotMcpRequest = Effect.fn("BotSystemMcp.handleRequest")(funct
   readonly knownBotIds: ReadonlyArray<string>;
   readonly grant?: "full" | "review" | undefined;
   readonly body: unknown;
+  /** Raw `x-t3-bot-thread-id` header naming the bot thread that issued this call. */
+  readonly callerThreadIdHeader?: string | undefined;
+  /**
+   * Verifies the header thread belongs to the authenticated bot. Returns null for a missing,
+   * foreign, or non-bot thread so a spoofed header can never steer worker wakeups.
+   */
+  readonly resolveCallerThreadId?:
+    | ((input: {
+        readonly botId: BotId;
+        readonly threadId: ThreadId;
+      }) => Effect.Effect<ThreadId | null, unknown>)
+    | undefined;
   readonly runtime: BotSystemMcpRuntime;
   readonly connections: Pick<
     BotMcpConnectionsService["Service"],
@@ -641,6 +759,15 @@ export const handleBotMcpRequest = Effect.fn("BotSystemMcp.handleRequest")(funct
   if (botId === null) return unauthorized();
   const bot = botId as BotId;
   const grant = input.grant ?? "full";
+  const rawCallerThreadId = input.callerThreadIdHeader?.trim();
+  const callerThreadId =
+    rawCallerThreadId === undefined ||
+    rawCallerThreadId.length === 0 ||
+    input.resolveCallerThreadId === undefined
+      ? undefined
+      : ((yield* input
+          .resolveCallerThreadId({ botId: bot, threadId: ThreadId.make(rawCallerThreadId) })
+          .pipe(Effect.orElseSucceed(() => null))) ?? undefined);
 
   if (typeof input.body !== "object" || input.body === null || Array.isArray(input.body)) {
     return rpcError(null, -32600, "Invalid JSON-RPC request.");
@@ -685,6 +812,7 @@ export const handleBotMcpRequest = Effect.fn("BotSystemMcp.handleRequest")(funct
     args,
     runtime: input.runtime,
     connections: input.connections,
+    ...(callerThreadId === undefined ? {} : { callerThreadId }),
     ...(input.t3AppBridge === undefined ? {} : { t3AppBridge: input.t3AppBridge }),
   });
   if (input.onToolCall !== undefined) {
@@ -714,13 +842,14 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
   readonly toolName: string;
   readonly args: Record<string, unknown>;
   readonly runtime: BotSystemMcpRuntime;
+  readonly callerThreadId?: ThreadId | undefined;
   readonly connections: Pick<
     BotMcpConnectionsService["Service"],
     "searchToolsForBot" | "callToolForBot"
   >;
   readonly t3AppBridge?: BotT3AppMcpBridge | undefined;
 }) {
-  const { id, bot, toolName, args } = input;
+  const { id, bot, toolName, args, callerThreadId } = input;
 
   const run = Effect.fn("BotSystemMcp.runTool")(function* (effect: RuntimeEffect) {
     const result = yield* Effect.result(effect);
@@ -734,7 +863,8 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
       "_tag" in failure &&
       typeof (failure as { readonly _tag?: unknown })._tag === "string" &&
       ((failure as { readonly _tag: string })._tag.startsWith("BotMemory") ||
-        (failure as { readonly _tag: string })._tag.startsWith("BotPlaybook")) &&
+        (failure as { readonly _tag: string })._tag.startsWith("BotPlaybook") ||
+        (failure as { readonly _tag: string })._tag.startsWith("BotTicket")) &&
       "message" in failure &&
       typeof (failure as { readonly message?: unknown }).message === "string"
         ? (failure as { readonly message: string }).message
@@ -1091,10 +1221,102 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
             workerThreadId,
             purpose,
             projectId: optionalString(args.projectId),
+            callerThreadId,
           }),
         );
       }
       return rpcError(id, -32602, "action must be track or list.");
+    }
+    case "bot_ticket_create": {
+      const title = requiredString(args.title);
+      if (title === null) return rpcError(id, -32602, "title is required.");
+      if (input.runtime.tickets === undefined) {
+        return rpcError(id, -32000, "Ticket tools are unavailable on this bot host.");
+      }
+      return yield* run(
+        input.runtime.tickets.create({
+          botId: bot,
+          callerThreadId,
+          title,
+          brief: optionalString(args.brief),
+          autoStart: optionalBoolean(args.autoStart),
+        }),
+      );
+    }
+    case "bot_ticket_list": {
+      if (input.runtime.tickets === undefined) {
+        return rpcError(id, -32000, "Ticket tools are unavailable on this bot host.");
+      }
+      const status = optionalEnum(args.status, TICKET_STATUSES);
+      if (status === null) {
+        return rpcError(
+          id,
+          -32602,
+          "status must be open, running, needs_input, done, failed, or cancelled.",
+        );
+      }
+      return yield* run(
+        input.runtime.tickets.list({
+          botId: bot,
+          status: status as BotTicketStatus | undefined,
+          includeClosed: optionalBoolean(args.includeClosed),
+          limit: optionalLimit(args.limit),
+        }),
+      );
+    }
+    case "bot_ticket_read": {
+      if (input.runtime.tickets === undefined) {
+        return rpcError(id, -32000, "Ticket tools are unavailable on this bot host.");
+      }
+      return yield* run(
+        input.runtime.tickets.read({
+          botId: bot,
+          callerThreadId,
+          ticketId: optionalString(args.ticketId),
+          number: optionalPositiveInt(args.number),
+          messageLimit: optionalLimit(args.messageLimit),
+        }),
+      );
+    }
+    case "bot_ticket_send": {
+      const message = requiredString(args.message);
+      if (message === null) return rpcError(id, -32602, "message is required.");
+      if (input.runtime.tickets === undefined) {
+        return rpcError(id, -32000, "Ticket tools are unavailable on this bot host.");
+      }
+      return yield* run(
+        input.runtime.tickets.send({
+          botId: bot,
+          callerThreadId,
+          ticketId: optionalString(args.ticketId),
+          number: optionalPositiveInt(args.number),
+          message,
+        }),
+      );
+    }
+    case "bot_ticket_update": {
+      if (input.runtime.tickets === undefined) {
+        return rpcError(id, -32000, "Ticket tools are unavailable on this bot host.");
+      }
+      const status = optionalEnum(args.status, TICKET_STATUSES);
+      if (status === null) {
+        return rpcError(
+          id,
+          -32602,
+          "status must be open, running, needs_input, done, failed, or cancelled.",
+        );
+      }
+      return yield* run(
+        input.runtime.tickets.update({
+          botId: bot,
+          callerThreadId,
+          ticketId: optionalString(args.ticketId),
+          number: optionalPositiveInt(args.number),
+          status: status as BotTicketStatus | undefined,
+          summary: optionalString(args.summary),
+          title: optionalString(args.title),
+        }),
+      );
     }
     case "bot_service_search": {
       const requestedServiceKey = optionalString(args.serviceKey);
@@ -1153,6 +1375,7 @@ const dispatchBotMcpToolCall = Effect.fn("BotSystemMcp.dispatchToolCall")(functi
             botId: bot,
             toolName: serviceToolName,
             arguments: args.arguments,
+            callerThreadId,
           }),
         );
         return Result.isSuccess(t3CallResult)

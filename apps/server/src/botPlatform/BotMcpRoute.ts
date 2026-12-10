@@ -2,6 +2,7 @@
 import {
   BOT_MCP_ENDPOINT_PATH,
   BOT_MCP_OAUTH_CALLBACK_PATH,
+  BOT_MCP_THREAD_HEADER,
   BOT_WEBHOOK_ENDPOINT_PREFIX,
 } from "@t3tools/bot-core/constants";
 import {
@@ -149,6 +150,8 @@ const handler = Effect.gen(function* () {
     authorization: request.headers.authorization,
     knownBotIds: bots.bots.filter((bot) => bot.deletedAt === null).map((bot) => bot.id),
     body: body.value,
+    callerThreadIdHeader: request.headers[BOT_MCP_THREAD_HEADER],
+    resolveCallerThreadId: (input) => botPlatform.resolveBotCallerThread(input),
     runtime: botPlatform.botMcpRuntime,
     connections,
     t3AppBridge: botPlatform.t3AppBridge,
