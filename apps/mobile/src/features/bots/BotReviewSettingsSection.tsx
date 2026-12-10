@@ -69,7 +69,7 @@ export function BotReviewSettingsSection(props: {
                 max={50}
                 value={settings.turnThreshold}
                 disabled={false}
-                formatValue={(count) => `${count === 1 ? `${count} turn` : `${count} turns`}`}
+                formatValue={(count) => (count === 1 ? `${count} turn` : `${count} turns`)}
                 onValueChange={(turnThreshold) => void write({ turnThreshold })}
               />
             </ReviewNumberRow>

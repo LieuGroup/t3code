@@ -117,7 +117,7 @@ export function BotServiceRow({
             {connection.serverUrl}
           </span>
           <span className="text-xs text-muted-foreground">
-            {`${connection.tools.length === 1 ? "1 tool" : `${connection.tools.length} tools`}`}
+            {connection.tools.length === 1 ? "1 tool" : `${connection.tools.length} tools`}
           </span>
           {connection.lastError ? (
             <span className="text-xs text-destructive-foreground">{connection.lastError}</span>

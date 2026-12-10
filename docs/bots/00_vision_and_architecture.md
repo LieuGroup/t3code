@@ -98,51 +98,56 @@ The platform already establishes the core invariants that later superapp layers 
   [BotUsageLogService.ts](../../packages/bot-core/src/telemetry/BotUsageLogService.ts). Query with
   `botPlatform.usage.list` / `botPlatform.usage.summary`, or analyze the JSONL directly with
   Python/DuckDB.
+- **Living Cockpit (front of glass).** Each bot owns a live interactive view backed by a
+  platform-managed `bot_state` KV table and bot-authored files under `<workspace>/app/index.html`.
+  It renders inside a sandboxed iframe on Web and an air-gapped WebView on Mobile
+  ([BotCockpitPane.tsx](../../apps/mobile/src/features/bots/BotCockpitPane.tsx)) with a narrow,
+  user-activated host bridge (`readState`, `sendPrompt`, `triggerRun`). Decision Cards and policy
+  mutations stay in trusted host chrome and are never exposed over `postMessage`.
+- **Decision & Approval Cards + Autonomy Guardrails.** Structured `bot_decisions` cards carry
+  evidence, proposed action, risk, and one-tap responses. Slice 4 hardening re-derives the canonical
+  MCP `actionClass`/risk server-side on `decisionsResolve`
+  ([BotDecisionService.ts](../../packages/bot-core/src/decisions/BotDecisionService.ts)), shares one
+  protected-domain predicate in `@t3tools/contracts`
+  ([botPlatform.ts](../../packages/contracts/src/botPlatform.ts)), bounds auto-allow grants to 7
+  days, scrubs the preflight env, and supports webhook key reveal/rotate. Bots default to an
+  Autonomous (`autopilot`) spend-only posture with a `billing` / `payment` / `spend`
+  protected-domain floor. On Mobile a compact 1-line approval pill opens a Sheet so decisions never
+  hijack the chat viewport
+  ([BotSessionBanner.tsx](../../apps/mobile/src/features/bots/BotSessionBanner.tsx)).
+- **Slice 5A & 5B: resilient loops and Playbooks.** Per-tool `BotT3AppBridge` timeouts, Mobile Push
+  for pending Decision Cards via `AgentAwarenessRelay`
+  ([BotDecisionAwareness.ts](../../apps/server/src/botPlatform/BotDecisionAwareness.ts)), and a
+  3-failure loop circuit breaker that auto-pauses the trigger with UI badges
+  ([BotLoopService.ts](../../packages/bot-core/src/loops/BotLoopService.ts)). Playbooks/SOPs live in
+  `<workspace>/playbooks/<slug>.md` with a 64 KB / 100-file cap and symlink-safe atomic writes
+  ([BotPlaybookService.ts](../../packages/bot-core/src/playbooks/BotPlaybookService.ts)), exposed
+  through the `bot_playbook` MCP tool, `botPlatform.playbooks.*` WS RPC, and Web/Mobile Inspector
+  panels.
+- **Web & Mobile UI parity and standalone iOS release prep.** Compact collapsible Web Inspector
+  ([BotInspectorSection.tsx](../../apps/web/src/components/bots/BotInspectorSection.tsx)), a unified
+  Mobile Chats list ([BotsListSection.tsx](../../apps/mobile/src/features/bots/BotsListSection.tsx)),
+  3D Frenchie avatars ([BotAvatar.tsx](../../apps/web/src/components/bots/BotAvatar.tsx)), and a
+  standalone LilBot TestFlight iOS config gated by `LILBOT_IOS_RELEASE=1`
+  ([app.config.ts](../../apps/mobile/app.config.ts)).
+- **Local custom ACP harness hook.** `acpRegistry` is enabled in
+  [BotPlatformServer.ts](../../apps/server/src/botPlatform/BotPlatformServer.ts) and
+  [ProviderSessionManager.ts](../../apps/server/src/orchestration-v2/ProviderSessionManager.ts) so a
+  local custom ACP agent can be plugged in without a fork-maintained provider driver.
 
-## Next architecture: Living Cockpit + Closed-Loop Conductor
+## Remaining evolution
 
-Chat is effective for stating intent, but poor for inspecting live state, approving real-world side
-effects, or running multi-week product loops. Evolution beyond v1 combines two complementary layers
-into a single model:
+Living Cockpit and the Closed-Loop Conductor core (triggers, worker callbacks, Decision Cards, the
+Autonomy Ladder, and Playbooks) are now shipped; see "Shipped foundation" above. The remaining open
+evolution items are deliberately narrow:
 
-### 1. Living Cockpit (front of glass)
-
-Instead of burying reports, metrics, drafts, and job status in scrolling chat logs, each bot or
-product owns a live interactive view rendered inside a dedicated **Cockpit** tab on Web and Mobile:
-
-- Backed by a small platform-managed KV/state table (`bot_state`) and bot-authored view files inside
-  the bot's workspace (`<workspace>/app/`).
-- Rendered inside a sandboxed iframe/WebView with an air-gapped CSP and a narrow user-activated
-  bridge back to `botPlatform` (`readState`, `sendPrompt`, `triggerRun`). Decision Cards and
-  policy mutations stay strictly in trusted host chrome—never exposed over iframe `postMessage`.
-- Chat stays alongside the Cockpit as the steering lane rather than the entire interface.
-
-### 2. Closed-Loop Conductor (back of glass)
-
-To support products that start high-touch and graduate into autonomous compounding
-(`Observe data ↔ Decide experiment/feature ↔ Build & verify in local worktree ↔ Ship & measure`),
-bots move from passive pull-only chat to event-driven ownership:
-
-- **Triggers and worker callbacks.** Wire upstream
-  [scheduled tasks and webhooks](../../packages/contracts/src/scheduledTask.ts) plus worker-thread
-  completion/failure/approval milestones back into the owning bot session, lighting up the existing
-  `unread` state ([BotRegistryService.ts](../../packages/bot-core/src/registry/BotRegistryService.ts))
-  and mobile notifications only when human input or review matters.
-- **Decision and Approval Cards.** Generalize the `BotSignInCard` pattern into structured action
-  cards (`bot_decisions`) with evidence, proposed action, risk level, and one-tap responses
-  (`Approve`, `Tweak`, `Reject`, `Approve & auto-allow this class`). External side-effect tools
-  default to draft-then-approve because non-code actions have no `git revert`.
-- **Autonomy Ladder.** Each bot or product tracks an explicit operating posture rather than
-  all-or-nothing automation:
-  - **Co-Build (Prototype / Week 0–1):** High founder involvement; agents build fast and confirm
-    structural choices.
-  - **Co-Pilot (Post-launch / Weeks 1–4):** Agents run recurring analysis and propose ranked
-    experiments or fixes as Decision Cards; the founder approves direction in minutes per day.
-  - **Autopilot (Week 5+):** Approved classes of changes run end-to-end inside guardrails
-    (cadence/spend caps, mandatory test + browser/device verification, protected domains such as
-    billing/auth, automatic rollback/alert on metric regression).
-- **Playbooks alongside facts.** Keep `bot_memory_facts` short and curated for preferences and
-  context; store durable SOPs, decision guardrails, and product briefs as structured workspace docs
-  or playbooks so repeated loops stay consistent.
-- **Role-based routing.** Separate routine observation/triage from heavy implementation so each
-  phase uses the cheapest model and strongest harness suited to the step without vendor lock-in.
+- **`worker_milestone` trigger execution.** Let a trigger fire on a worker-thread milestone
+  (completion, failure, approval pause) rather than only `interval` / `fixed_time` / webhook, so
+  loops can react to delegated work without polling.
+- **Multi-asset Cockpit RPC.** Extend the Cockpit bridge beyond `readState` / `sendPrompt` /
+  `triggerRun` to stream multiple named assets (charts, tables, files) with typed payloads.
+- **Mobile trigger create/delete parity.** Bring Mobile up to Web for authoring and removing
+  triggers, not just inspecting and running them.
+- **Optional standalone custom ACP Operator Harness.** Only if dogfooding hits a ceiling the in-repo
+  `acpRegistry` hook cannot clear; keep it a separate local ACP agent rather than a fork-maintained
+  provider driver (see [01 · Custom ACP harness](./01_custom_harness.md)).
