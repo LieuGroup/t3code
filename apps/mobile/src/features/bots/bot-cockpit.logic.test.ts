@@ -35,6 +35,7 @@ const worker = (workerThreadId: string, state: BotTrackedWorkerState): BotTracke
   botId: BotId.make("bot-1"),
   workerThreadId: ThreadId.make(workerThreadId),
   projectId: null,
+  ownerThreadId: null,
   purpose: workerThreadId,
   state,
   callbackDeliveredAt: null,
