@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { buildBotRosterView } from "@t3tools/client-runtime/state/bot-platform";
-import type { BotProfile, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { BotProfile, BotTicket, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -14,11 +14,13 @@ import { botPlatformEnvironment } from "../../state/botPlatform";
 import { useEnvironments } from "../../state/environments";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { BotPinnedRow, BotRow } from "./BotRosterItems";
+import { countBotTickets, EMPTY_BOT_TICKET_COUNTS, type BotTicketCounts } from "./bot-crew.logic";
 import { CreateBotSheet } from "./CreateBotSheet";
 import {
   useBotPendingDecisionCounts,
   useBotRoster,
   useBotThread,
+  useBotTickets,
   useBotTrackedWorkers,
   useOpenBotConversation,
 } from "./use-bot-platform";
@@ -59,6 +61,7 @@ function EnvironmentBots(props: {
   const roster = useBotRoster(props.environmentId);
   const pendingCounts = useBotPendingDecisionCounts(props.environmentId);
   const workers = useBotTrackedWorkers(props.environmentId);
+  const tickets = useBotTickets(props.environmentId, null, false);
   const activeWorkerCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const worker of workers.data?.workers ?? []) {
@@ -67,6 +70,18 @@ function EnvironmentBots(props: {
     }
     return counts;
   }, [workers.data]);
+  // One clean row per bot: the list says how many tickets need a person, Crew shows them.
+  const ticketCounts = useMemo(() => {
+    const grouped = new Map<string, BotTicket[]>();
+    for (const ticket of tickets.tickets) {
+      const group = grouped.get(ticket.botId);
+      if (group === undefined) grouped.set(ticket.botId, [ticket]);
+      else group.push(ticket);
+    }
+    const counts = new Map<string, BotTicketCounts>();
+    for (const [botId, group] of grouped) counts.set(botId, countBotTickets(group));
+    return counts;
+  }, [tickets.tickets]);
   const visible = roster.bots.filter((bot) => !bot.hidden && matchesQuery(bot, props.query));
   const view = buildBotRosterView({ bots: visible, sections: roster.sections });
   if (roster.unavailable || roster.loading || visible.length === 0) return null;
@@ -102,6 +117,7 @@ function EnvironmentBots(props: {
         pane={props.pane}
         pendingCounts={pendingCounts}
         activeWorkerCounts={activeWorkerCounts}
+        ticketCounts={ticketCounts}
         onOpen={open}
       />
       {groups.map((group) => (
@@ -121,6 +137,7 @@ function EnvironmentBots(props: {
               pane={props.pane}
               pendingCount={pendingCounts.get(bot.id) ?? 0}
               activeWorkerCount={activeWorkerCounts.get(bot.id) ?? 0}
+              ticketCount={ticketCounts.get(bot.id) ?? EMPTY_BOT_TICKET_COUNTS}
               onPress={() => open(bot)}
             />
           ))}

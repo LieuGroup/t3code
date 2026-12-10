@@ -1,6 +1,6 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { selectPendingBotDecisions } from "@t3tools/client-runtime/state/bot-platform-cockpit";
-import { CommandId, MessageId, type BotSession } from "@t3tools/contracts";
+import type { BotSession, ThreadId } from "@t3tools/contracts";
 import { use, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -13,15 +13,12 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { SheetPane } from "../../components/ui/SheetPane";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { useNowMinuteMs } from "../../lib/clock";
-import { uuidv4 } from "../../lib/uuid";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { openSettings } from "../settings/settings-navigation";
 import { BotAppAccessSection } from "./BotAppAccessSection";
 import { BotAutonomySection } from "./BotAutonomySection";
-import { BotCockpitPane } from "./BotCockpitPane";
-import { BotDecisionCard } from "./BotDecisionCard";
+import { BotCrewPane } from "./BotCrewPane";
 import { BotDeleteButton } from "./BotDeleteButton";
 import { BotIdentitySection } from "./BotIdentitySection";
 import { BotMemoryPanel } from "./BotMemoryPanel";
@@ -29,15 +26,15 @@ import { BotPlaybooksSection } from "./BotPlaybooksSection";
 import { BotServicesPanel } from "./BotServicesPanel";
 import { BotSessionsSection } from "./BotSessionsSection";
 import { BotTriggersSection } from "./BotTriggersSection";
-import { BotWorkersSection } from "./BotWorkersSection";
+import { ticketThreadIds } from "./bot-crew.logic";
 import {
   useBotAutonomy,
-  useBotCockpitSnapshot,
   useBotDecisionQueue,
+  useBotTickets,
   type BotThreadContext,
 } from "./use-bot-platform";
 
-type BotInspectorView = "details" | "cockpit";
+type BotInspectorView = "crew" | "bot";
 
 function PaneSection(props: {
   readonly title: string;
@@ -54,8 +51,8 @@ function PaneSection(props: {
 }
 
 /**
- * The bot beside its chat: a column on wide windows, a sheet elsewhere. The workspace shell
- * decides which; this pane switches between the bot's details and its living cockpit.
+ * The bot beside its chat: a column on wide windows, a sheet elsewhere. Crew is the home for
+ * approvals and tickets; Bot holds the bot's own settings, compact enough for a phone.
  */
 export function BotInspectorPane(props: {
   readonly context: BotThreadContext;
@@ -67,12 +64,12 @@ export function BotInspectorPane(props: {
   const barOverlap = useBarOverlap();
   const closeSheet = use(InspectorSheetContext);
   const { context } = props;
-  const [view, setView] = useState<BotInspectorView>("details");
+  const [view, setView] = useState<BotInspectorView>("crew");
   // The clock ticks outside render, so an expiring decision re-renders without reading it here.
   const nowMs = useNowMinuteMs();
   const decisions = useBotDecisionQueue(context.environmentId, context.bot.id);
   const autonomy = useBotAutonomy(context.environmentId, context.bot.id);
-  const cockpit = useBotCockpitSnapshot(context.environmentId, context.bot.id, view === "cockpit");
+  const tickets = useBotTickets(context.environmentId, context.bot.id, true);
   const pending = selectPendingBotDecisions(decisions.decisions, nowMs);
   const policy = autonomy.policy;
   // A route presented over the inspector sheet would race its dismissal, so close it first.
@@ -86,28 +83,29 @@ export function BotInspectorPane(props: {
         }),
       ),
     );
-  const activeThreadId =
-    context.mainSessions.find((session) => session.endedAt === null)?.threadId ??
-    context.session.threadId;
-  const handleCockpitSendPrompt = (prompt?: string) => {
-    const text = prompt?.trim() ?? "";
-    if (text.length > 0) {
-      void enqueueThreadOutboxMessage({
-        environmentId: context.environmentId,
-        threadId: activeThreadId,
-        messageId: MessageId.make(uuidv4()),
-        commandId: CommandId.make(uuidv4()),
-        text,
-        attachments: [],
-        dispatchMode: "queue",
-        createdAt: new Date().toISOString(),
-      });
-    }
-    closeSheet?.();
-  };
+  // A ticket replaces the thread on screen, the way switching sessions does.
+  const openTicketThread = (threadId: ThreadId) =>
+    afterSheet(() =>
+      navigation.dispatch(
+        StackActions.replace("Thread", {
+          environmentId: context.environmentId,
+          threadId,
+        }),
+      ),
+    );
+  // A worker is a side trip: Back returns to the ticket or Main that dispatched it.
+  const openWorkerThread = (threadId: ThreadId) =>
+    afterSheet(() =>
+      navigation.dispatch(
+        StackActions.push("Thread", {
+          environmentId: context.environmentId,
+          threadId,
+        }),
+      ),
+    );
   return (
     <SheetPane surface="screen">
-      <AppBar title={context.bot.name} subtitle={view === "cockpit" ? "Cockpit" : "Setup"} />
+      <AppBar title={context.bot.name} subtitle={view === "crew" ? "Crew" : "Bot"} />
       <ScreenContent insetHorizontal>
         <View className="flex-1">
           {/* iOS lays content under the glass bar, so the toggle pads itself clear of it. */}
@@ -116,24 +114,21 @@ export function BotInspectorPane(props: {
               role="tab"
               size="compact"
               options={[
-                { value: "details", label: "Setup" },
-                { value: "cockpit", label: "Cockpit" },
+                { value: "crew", label: "Crew" },
+                { value: "bot", label: "Bot" },
               ]}
               selected={view}
               onSelect={setView}
             />
           </View>
-          {view === "cockpit" ? (
-            <BotCockpitPane
-              bot={context.bot}
-              snapshot={cockpit.snapshot}
-              decisions={decisions.decisions}
-              refreshing={cockpit.loading}
-              onRefresh={cockpit.refresh}
-              onSendPrompt={handleCockpitSendPrompt}
-              {...(autonomy.canRunTrigger
-                ? { onTriggerRun: (triggerId) => autonomy.runTriggerNow(triggerId) }
-                : {})}
+          {view === "crew" ? (
+            <BotCrewPane
+              context={context}
+              decisions={decisions}
+              pendingDecisions={pending}
+              workers={autonomy.workers}
+              onOpenTicketThread={openTicketThread}
+              onOpenWorkerThread={openWorkerThread}
             />
           ) : (
             <NativeScrollView
@@ -144,54 +139,20 @@ export function BotInspectorPane(props: {
               contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
             >
               <BotIdentitySection environmentId={context.environmentId} bot={context.bot} />
-              {pending.length === 0 ? null : (
-                <PaneSection title={"Approvals"}>
-                  <View className="gap-3">
-                    {pending.map((decision) => (
-                      <BotDecisionCard
-                        key={decision.id}
-                        decision={decision}
-                        botName={context.bot.name}
-                        protectedDomains={decisions.protectedDomains}
-                        busy={decisions.busyDecisionId === decision.id}
-                        onResolve={(resolution, note) =>
-                          decisions.resolveDecision(decision, resolution, note)
-                        }
-                      />
-                    ))}
-                  </View>
-                </PaneSection>
-              )}
-              <PaneSection title={"Routines & Webhooks"}>
-                {policy === null ? (
-                  autonomy.error === null ? (
-                    <Text className="px-1 text-sm text-foreground-muted">
-                      {"Loading routines…"}
-                    </Text>
-                  ) : null
-                ) : (
-                  <BotTriggersSection
-                    policy={policy}
-                    triggers={autonomy.triggers}
-                    busyTriggerId={autonomy.busyTriggerId}
-                    togglingTriggerId={autonomy.togglingTriggerId}
-                    canRun={autonomy.canRunTrigger}
-                    canToggle={autonomy.canUpdateTrigger}
-                    onRunNow={autonomy.runTriggerNow}
-                    onToggle={autonomy.setTriggerEnabled}
-                    onSetMaxRunsPerDay={(maxRunsPerDay) => autonomy.setPolicy({ maxRunsPerDay })}
-                  />
-                )}
-                {autonomy.error === null ? null : (
-                  <Text accessibilityRole="alert" className="px-1 text-sm text-danger-foreground">
-                    {autonomy.error}
-                  </Text>
-                )}
-              </PaneSection>
-              <PaneSection title={"Setup & Guardrails"}>
+              <Button
+                label={"New session"}
+                icon="plus.bubble"
+                tone="secondary"
+                size="compact"
+                loading={props.startingSession}
+                disabled={props.startingSession}
+                onPress={() => afterSheet(props.onNewSession)}
+              />
+              <PaneSection title={"Access & Safety"}>
                 <BotAppAccessSection environmentId={context.environmentId} bot={context.bot} />
                 {policy === null ? null : (
                   <BotAutonomySection
+                    compact
                     policy={policy}
                     onSetLevel={(level) => autonomy.setPolicy({ level })}
                     onRemoveAutoAllowedClass={(actionClass) =>
@@ -216,6 +177,32 @@ export function BotInspectorPane(props: {
                   />
                 )}
               </PaneSection>
+              <PaneSection title={"Schedules"}>
+                {policy === null ? (
+                  autonomy.error === null ? (
+                    <Text className="px-1 text-sm text-foreground-muted">
+                      {"Loading schedules…"}
+                    </Text>
+                  ) : null
+                ) : (
+                  <BotTriggersSection
+                    policy={policy}
+                    triggers={autonomy.triggers}
+                    busyTriggerId={autonomy.busyTriggerId}
+                    togglingTriggerId={autonomy.togglingTriggerId}
+                    canRun={autonomy.canRunTrigger}
+                    canToggle={autonomy.canUpdateTrigger}
+                    onRunNow={autonomy.runTriggerNow}
+                    onToggle={autonomy.setTriggerEnabled}
+                    onSetMaxRunsPerDay={(maxRunsPerDay) => autonomy.setPolicy({ maxRunsPerDay })}
+                  />
+                )}
+                {autonomy.error === null ? null : (
+                  <Text accessibilityRole="alert" className="px-1 text-sm text-danger-foreground">
+                    {autonomy.error}
+                  </Text>
+                )}
+              </PaneSection>
               <PaneSection
                 title={"Memory"}
                 footer={
@@ -229,6 +216,7 @@ export function BotInspectorPane(props: {
               >
                 <BotMemoryPanel environmentId={context.environmentId} botId={context.bot.id} />
               </PaneSection>
+              <BotPlaybooksSection environmentId={context.environmentId} bot={context.bot} />
               <PaneSection
                 title={"Services"}
                 footer={
@@ -249,30 +237,15 @@ export function BotInspectorPane(props: {
                   threadId={context.session.threadId}
                 />
               </PaneSection>
-              <BotPlaybooksSection environmentId={context.environmentId} bot={context.bot} />
-              <PaneSection title={"Sessions"}>
+              <PaneSection title={"History"}>
                 <BotSessionsSection
                   context={context}
                   startingSession={props.startingSession}
+                  ticketThreadIds={ticketThreadIds(tickets.tickets)}
                   onOpenSession={openSession}
                   onNewSession={() => afterSheet(props.onNewSession)}
                 />
               </PaneSection>
-              {autonomy.workers.length === 0 ? null : (
-                <BotWorkersSection
-                  workers={autonomy.workers}
-                  onOpenWorkerThread={(threadId) =>
-                    afterSheet(() =>
-                      navigation.dispatch(
-                        StackActions.push("Thread", {
-                          environmentId: context.environmentId,
-                          threadId,
-                        }),
-                      ),
-                    )
-                  }
-                />
-              )}
               <BotDeleteButton
                 environmentId={context.environmentId}
                 bot={context.bot}

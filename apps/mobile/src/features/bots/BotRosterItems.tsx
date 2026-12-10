@@ -3,6 +3,7 @@ import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { BotAvatar } from "./BotAvatar";
+import { botRowSubtitle, EMPTY_BOT_TICKET_COUNTS, type BotTicketCounts } from "./bot-crew.logic";
 
 function UnreadDot() {
   return <View className="size-2.5 rounded-full bg-primary" />;
@@ -11,9 +12,7 @@ function UnreadDot() {
 function PendingBadge(props: { readonly count: number }) {
   return (
     <View
-      accessibilityLabel={
-        props.count === 1 ? "1 approval waiting" : `${props.count} approvals waiting`
-      }
+      accessibilityLabel={props.count === 1 ? "1 waiting on you" : `${props.count} waiting on you`}
       className="rounded-full bg-warning px-1.5 py-0.5"
     >
       <Text className="font-t3-medium text-2xs text-warning-foreground">{props.count}</Text>
@@ -21,19 +20,14 @@ function PendingBadge(props: { readonly count: number }) {
   );
 }
 
-function workerSubtitle(activeWorkerCount: number): string | null {
-  if (activeWorkerCount === 0) return null;
-  return activeWorkerCount === 1 ? "1 worker running" : `${activeWorkerCount} workers running`;
-}
-
-function botAccessibilityLabel(bot: BotProfile, pendingCount: number, subtitle: string | null) {
+function botAccessibilityLabel(bot: BotProfile, waitingCount: number, subtitle: string | null) {
   return [
     bot.name,
     bot.isPrimary ? "Primary bot" : null,
-    pendingCount > 0
-      ? pendingCount === 1
-        ? "1 approval waiting"
-        : `${pendingCount} approvals waiting`
+    waitingCount > 0
+      ? waitingCount === 1
+        ? "1 waiting on you"
+        : `${waitingCount} waiting on you`
       : bot.unread
         ? "Unread"
         : null,
@@ -51,11 +45,17 @@ function BotTile(props: {
   readonly pane: "screen" | "sidebar";
   readonly pendingCount: number;
   readonly activeWorkerCount: number;
+  readonly ticketCount: BotTicketCounts;
   readonly onPress: () => void;
 }) {
-  const label = botAccessibilityLabel(props.bot, props.pendingCount, null);
+  const waitingCount = props.pendingCount + props.ticketCount.needsInput;
+  const label = botAccessibilityLabel(props.bot, waitingCount, null);
   const mood =
-    props.pendingCount > 0 ? "waiting" : props.activeWorkerCount > 0 ? "working" : "idle";
+    waitingCount > 0
+      ? "waiting"
+      : props.activeWorkerCount > 0 || props.ticketCount.active > 0
+        ? "working"
+        : "idle";
   return (
     <Pressable
       accessibilityRole="button"
@@ -69,9 +69,9 @@ function BotTile(props: {
     >
       <View>
         <BotAvatar avatar={props.bot.avatar} size={48} primary={props.bot.isPrimary} mood={mood} />
-        {props.pendingCount > 0 ? (
+        {waitingCount > 0 ? (
           <View className="absolute -left-1 -top-1">
-            <PendingBadge count={props.pendingCount} />
+            <PendingBadge count={waitingCount} />
           </View>
         ) : props.bot.unread ? (
           <View className="absolute -right-0.5 -top-0.5 rounded-full border-2 border-screen">
@@ -102,6 +102,7 @@ export function BotPinnedRow(props: {
   readonly pane?: "screen" | "sidebar";
   readonly pendingCounts: ReadonlyMap<string, number>;
   readonly activeWorkerCounts?: ReadonlyMap<string, number>;
+  readonly ticketCounts?: ReadonlyMap<string, BotTicketCounts>;
   readonly onOpen: (bot: BotProfile) => void;
 }) {
   if (props.bots.length === 0) return null;
@@ -120,6 +121,7 @@ export function BotPinnedRow(props: {
           pane={props.pane ?? "screen"}
           pendingCount={props.pendingCounts.get(bot.id) ?? 0}
           activeWorkerCount={props.activeWorkerCounts?.get(bot.id) ?? 0}
+          ticketCount={props.ticketCounts?.get(bot.id) ?? EMPTY_BOT_TICKET_COUNTS}
           onPress={() => props.onOpen(bot)}
         />
       ))}
@@ -135,15 +137,25 @@ export function BotRow(props: {
   readonly pane?: "screen" | "sidebar";
   readonly pendingCount: number;
   readonly activeWorkerCount: number;
+  readonly ticketCount: BotTicketCounts;
   readonly onPress: () => void;
 }) {
-  const workerLabel = workerSubtitle(props.activeWorkerCount);
-  const subtitle = workerLabel ?? props.bot.description.trim();
-  const label = botAccessibilityLabel(props.bot, props.pendingCount, subtitle || null);
+  const waitingCount = props.pendingCount + props.ticketCount.needsInput;
+  const subtitle = botRowSubtitle({
+    needsInputTicketCount: props.ticketCount.needsInput,
+    runningTicketCount: props.ticketCount.running,
+    activeWorkerCount: props.activeWorkerCount,
+    description: props.bot.description,
+  });
+  const label = botAccessibilityLabel(props.bot, waitingCount, subtitle);
   const selected = props.selected === true;
   const sidebarPane = props.pane === "sidebar";
   const mood =
-    props.pendingCount > 0 ? "waiting" : props.activeWorkerCount > 0 ? "working" : "idle";
+    waitingCount > 0
+      ? "waiting"
+      : props.activeWorkerCount > 0 || props.ticketCount.active > 0
+        ? "working"
+        : "idle";
   return (
     <Pressable
       accessibilityRole="button"
@@ -186,8 +198,8 @@ export function BotRow(props: {
           </Text>
         ) : null}
       </View>
-      {props.pendingCount > 0 ? (
-        <PendingBadge count={props.pendingCount} />
+      {waitingCount > 0 ? (
+        <PendingBadge count={waitingCount} />
       ) : props.bot.unread ? (
         <UnreadDot />
       ) : null}

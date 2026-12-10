@@ -1,16 +1,22 @@
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
+import type { AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useState } from "react";
 
-import type { AppBarMenu } from "../../components/ui/AppBar.types";
 import { alert } from "../../components/ui/Dialog";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { workspaceUsesColumns } from "../layout/workspace/workspace-tabs-state";
+import { ticketStatusLabel } from "./bot-crew.logic";
 import { botModelLabel, botModelOptions } from "./bot-engines.logic";
 import { BotInspectorPane } from "./BotInspectorPane";
-import { useBotThread, useMarkBotRead, useOpenBotConversation } from "./use-bot-platform";
+import {
+  useActiveBotTicket,
+  useBotThread,
+  useMarkBotRead,
+  useOpenBotConversation,
+} from "./use-bot-platform";
 
 /**
  * What a thread screen adds when the thread is a bot session: the bot's own title and subtitle,
@@ -23,6 +29,7 @@ export function useBotThreadChrome(input: {
   readonly onOpenInspector: () => void;
 }) {
   const context = useBotThread(input.environmentId, input.threadId);
+  const activeTicket = useActiveBotTicket(input.environmentId, input.threadId);
   const conversation = useOpenBotConversation();
   const navigation = useNavigation();
   const { layout } = useAdaptiveWorkspaceLayout();
@@ -48,33 +55,74 @@ export function useBotThreadChrome(input: {
     setStartingSession(false);
     if (failure !== null) alert("Couldn't start a new session", failure);
   };
+  // The bot's live Main thread, which a ticket's "Back to Main" returns to.
+  const activeMainSession =
+    [...context.mainSessions].reverse().find((session) => session.endedAt === null) ??
+    context.mainSessions[context.mainSessions.length - 1] ??
+    null;
+  const backToMain = async () => {
+    if (activeMainSession !== null) {
+      navigation.dispatch(
+        StackActions.replace("Thread", {
+          environmentId: context.environmentId,
+          threadId: activeMainSession.threadId,
+        }),
+      );
+      return;
+    }
+    const failure = await conversation.open(context.environmentId, context.bot);
+    if (failure !== null) alert("Couldn't open the main thread", failure);
+  };
+  // Inside a ticket, chat chrome stays pure chat: no new session, just the way back and Crew.
+  const menuItems: ReadonlyArray<AppBarMenuItem> =
+    activeTicket === null
+      ? [
+          {
+            id: "bot-new-session",
+            title: "New session",
+            icon: "plus.bubble",
+            disabled: startingSession,
+            onPress: () => void startNewSession(),
+          },
+          {
+            id: "bot-crew",
+            title: "Crew & Bot",
+            icon: "sidebar.right",
+            onPress: input.onOpenInspector,
+          },
+        ]
+      : [
+          {
+            id: "bot-back-to-main",
+            title: "Back to Main",
+            icon: "arrow.uturn.backward",
+            onPress: () => void backToMain(),
+          },
+          {
+            id: "bot-crew",
+            title: "Crew & Bot",
+            icon: "sidebar.right",
+            onPress: input.onOpenInspector,
+          },
+        ];
   const headerMenu: AppBarMenu = {
     title: context.bot.name,
     icon: "face.smiling",
     separateBackground: false,
-    items: [
-      {
-        id: "bot-new-session",
-        title: "New session",
-        icon: "plus.bubble",
-        disabled: startingSession,
-        onPress: () => void startNewSession(),
-      },
-      {
-        id: "bot-details",
-        title: "Bot details",
-        icon: "sidebar.right",
-        onPress: input.onOpenInspector,
-      },
-    ],
+    items: menuItems,
   };
+  const title =
+    activeTicket === null ? context.bot.name : `#${activeTicket.number} ${activeTicket.title}`;
+  const subtitle =
+    activeTicket === null
+      ? context.bot.description.trim() ||
+        botModelLabel(context.bot.modelSelection, botModelOptions(providers)) ||
+        "Default (Claude Haiku)"
+      : `${context.bot.name} · ${ticketStatusLabel(activeTicket.status)}`;
   return {
     context,
-    title: context.bot.name,
-    subtitle:
-      context.bot.description.trim() ||
-      botModelLabel(context.bot.modelSelection, botModelOptions(providers)) ||
-      "Default (Claude Haiku)",
+    title,
+    subtitle,
     backToBots,
     headerMenu,
     renderInspector: () => (

@@ -38,6 +38,8 @@ const APPROVAL_OPTIONS: ReadonlyArray<{
  */
 export function BotAutonomySection(props: {
   readonly policy: BotAutonomyPolicy;
+  /** Trims the helper copy, so the Bot tab stays short on a phone. */
+  readonly compact?: boolean;
   readonly onSetLevel: (level: BotAutonomyLevel) => void;
   readonly onRemoveAutoAllowedClass: (actionClass: string) => void;
   readonly onRemoveProtectedDomain: (domain: string) => void;
@@ -80,7 +82,9 @@ export function BotAutonomySection(props: {
             </View>
           ))}
         </View>
-        <Text className="px-1 text-xs text-foreground-muted">{selected.detail}</Text>
+        {props.compact === true ? null : (
+          <Text className="px-1 text-xs text-foreground-muted">{selected.detail}</Text>
+        )}
       </View>
       <View className="gap-2">
         <View className="flex-row items-center justify-between gap-2 px-1">
@@ -172,9 +176,11 @@ export function BotAutonomySection(props: {
             />
           </View>
         ) : null}
-        <Text className="px-1 text-2xs text-foreground-muted">
-          {"Protected domains always ask first, even when set to Autonomous."}
-        </Text>
+        {props.compact === true ? null : (
+          <Text className="px-1 text-2xs text-foreground-muted">
+            {"Protected domains always ask first, even when set to Autonomous."}
+          </Text>
+        )}
       </View>
       {props.policy.autoAllowedClasses.length > 0 ? (
         <View className="gap-2">

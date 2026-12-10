@@ -55,9 +55,7 @@ export function BotTriggersSection(props: {
   return (
     <View className="gap-3">
       {props.triggers.length === 0 ? (
-        <Text className="px-1 text-sm text-foreground-muted">
-          {"No scheduled routines or webhooks configured."}
-        </Text>
+        <Text className="px-1 text-sm text-foreground-muted">{"No schedules yet."}</Text>
       ) : (
         <SettingsSection>
           {props.triggers.map((trigger, index) => (
@@ -126,18 +124,20 @@ export function BotTriggersSection(props: {
           ))}
         </SettingsSection>
       )}
-      <SettingsSection>
-        <View className="flex-row items-center justify-between gap-3 px-4 py-3">
-          <Text className="text-sm text-foreground">{"Daily run cap"}</Text>
-          <NumberField
-            label={"Daily run cap"}
-            min={1}
-            max={MAX_RUNS_PER_DAY_CAP}
-            value={props.policy.maxRunsPerDay}
-            onValueChange={props.onSetMaxRunsPerDay}
-          />
-        </View>
-      </SettingsSection>
+      {props.triggers.length === 0 ? null : (
+        <SettingsSection>
+          <View className="flex-row items-center justify-between gap-3 px-4 py-3">
+            <Text className="text-sm text-foreground">{"Daily run cap"}</Text>
+            <NumberField
+              label={"Daily run cap"}
+              min={1}
+              max={MAX_RUNS_PER_DAY_CAP}
+              value={props.policy.maxRunsPerDay}
+              onValueChange={props.onSetMaxRunsPerDay}
+            />
+          </View>
+        </SettingsSection>
+      )}
     </View>
   );
 }

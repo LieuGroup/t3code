@@ -59,6 +59,8 @@ export function BotSessionsSection(props: {
   readonly onOpenSession: (session: BotSession) => void;
   readonly onNewSession: () => void;
   readonly startingSession: boolean;
+  /** Ticket side sessions live in Crew, so History never lists them twice. */
+  readonly ticketThreadIds?: ReadonlySet<string>;
 }) {
   const searchRef = useRef<TextInputInstance>(null);
   const [query, setQuery] = useState("");
@@ -75,15 +77,21 @@ export function BotSessionsSection(props: {
           input: { botId: context.bot.id, query: searchText, limit: 20 },
         }),
   );
+  const isTicketThread = (session: BotSession) =>
+    props.ticketThreadIds?.has(session.threadId) ?? false;
   const rows =
     trimmed.length === 0
-      ? [...context.mainSessions].reverse().map((session) => ({ session, excerpt: undefined }))
+      ? [...context.mainSessions]
+          .reverse()
+          .filter((session) => !isTicketThread(session))
+          .map((session) => ({ session, excerpt: undefined }))
       : (search.data?.hits ?? [])
           // A session matches once, with its first excerpt.
           .filter(
             (hit, index, hits) =>
               hits.findIndex((other) => other.session.id === hit.session.id) === index,
           )
+          .filter((hit) => !isTicketThread(hit.session))
           .map((hit) => ({ session: hit.session, excerpt: hit.excerpt }));
   return (
     <View className="gap-3">

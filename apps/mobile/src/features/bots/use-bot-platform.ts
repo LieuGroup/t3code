@@ -14,13 +14,15 @@ import {
   DEFAULT_BOT_PROTECTED_DOMAINS,
   type BotAutonomyPolicy,
   type BotAutonomyPolicySetInput,
-  type BotCockpitAppSnapshot,
   type BotDecision,
   type BotDecisionId,
   type BotDecisionResolution,
   type BotId,
   type BotProfile,
   type BotSession,
+  type BotTicket,
+  type BotTicketId,
+  type BotTicketsUpdateInput,
   type BotTrackedWorker,
   type BotTrigger,
   type EnvironmentId,
@@ -81,6 +83,91 @@ export function useBotTrackedWorkers(environmentId: EnvironmentId | null) {
       ? null
       : botPlatformEnvironment.workersList({ environmentId: botEnvironmentId, input: {} }),
   );
+}
+
+/** A bot's tickets, refreshed by the server's `ticketsChanged` push. */
+export function useBotTickets(
+  environmentId: EnvironmentId | null,
+  botId?: BotId | null,
+  includeClosed = true,
+) {
+  const botEnvironmentId = useBotPlatformSupport(environmentId) === true ? environmentId : null;
+  const query = useEnvironmentQuery(
+    botEnvironmentId === null
+      ? null
+      : botPlatformEnvironment.ticketsList({
+          environmentId: botEnvironmentId,
+          input: { ...(botId == null ? {} : { botId }), includeClosed },
+        }),
+  );
+  return {
+    tickets: query.data?.tickets ?? [],
+    loading: query.isPending,
+    error: query.error,
+    refresh: query.refresh,
+  };
+}
+
+export interface BotTicketActions {
+  readonly creating: boolean;
+  readonly busyTicketId: BotTicketId | null;
+  readonly error: string | null;
+  /** Creates a ticket and starts its thread; null when the write failed or was refused. */
+  readonly createTicket: (input: {
+    readonly title: string;
+    readonly brief?: string;
+  }) => Promise<BotTicket | null>;
+  readonly updateTicket: (input: BotTicketsUpdateInput) => void;
+  readonly markRead: (ticketId: BotTicketId) => void;
+}
+
+/** The writes the Crew board makes: a new ticket, a status change, and clearing its unread dot. */
+export function useBotTicketActions(
+  environmentId: EnvironmentId,
+  botId: BotId | null,
+): BotTicketActions {
+  const createCommand = useAtomCommand(botPlatformEnvironment.ticketsCreate, COMMAND_OPTIONS);
+  const updateCommand = useAtomCommand(botPlatformEnvironment.ticketsUpdate, COMMAND_OPTIONS);
+  const markReadCommand = useAtomCommand(botPlatformEnvironment.ticketsMarkRead, COMMAND_OPTIONS);
+  const [creating, setCreating] = useState(false);
+  const [busyTicketId, setBusyTicketId] = useState<BotTicketId | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const createTicket = async (input: {
+    readonly title: string;
+    readonly brief?: string;
+  }): Promise<BotTicket | null> => {
+    const title = input.title.trim();
+    if (botId === null || creating || title.length === 0) return null;
+    const brief = input.brief?.trim() ?? "";
+    setCreating(true);
+    setError(null);
+    const result = await createCommand({
+      environmentId,
+      input: { botId, title, ...(brief.length === 0 ? {} : { brief }) },
+    });
+    setCreating(false);
+    if (result._tag !== "Success") {
+      setError(botCommandError(result));
+      return null;
+    }
+    return result.value.ticket;
+  };
+  const updateTicket = (input: BotTicketsUpdateInput) => {
+    if (busyTicketId !== null) return;
+    setBusyTicketId(input.ticketId);
+    setError(null);
+    void updateCommand({ environmentId, input }).then((result) => {
+      setBusyTicketId(null);
+      setError(botCommandError(result));
+    });
+  };
+  const markRead = (ticketId: BotTicketId) => {
+    setError(null);
+    void markReadCommand({ environmentId, input: { ticketId } }).then((result) => {
+      setError(botCommandError(result));
+    });
+  };
+  return { creating, busyTicketId, error, createTicket, updateTicket, markRead };
 }
 
 /** Scoped thread keys (`environmentId:workerThreadId`) for tracked bot workers across environments. */
@@ -191,7 +278,7 @@ export interface BotDecisionQueue {
 
 /**
  * The decisions a bot waits on, with the policy that decides whether "auto-allow" may be offered.
- * The chat chrome and the cockpit share it, so an answer lands in both.
+ * The chat chrome and Crew share it, so an answer lands in both.
  */
 export function useBotDecisionQueue(
   environmentId: EnvironmentId,
@@ -337,65 +424,6 @@ export function useBotAutonomy(environmentId: EnvironmentId, botId: BotId | null
   };
 }
 
-export interface BotCockpitSnapshotView {
-  readonly snapshot: BotCockpitAppSnapshot | null;
-  readonly loading: boolean;
-  readonly error: string | null;
-  readonly refresh: () => void;
-}
-
-/** A bot's workspace app and live state, read only while its cockpit is on screen. */
-export function useBotCockpitSnapshot(
-  environmentId: EnvironmentId,
-  botId: BotId | null,
-  enabled: boolean,
-): BotCockpitSnapshotView {
-  const query = useEnvironmentQuery(
-    botId === null || !enabled
-      ? null
-      : botPlatformEnvironment.cockpitRead({ environmentId, input: { botId } }),
-  );
-  const recordUsage = useAtomCommand(botPlatformEnvironment.usageRecord, {
-    label: "record bot usage",
-    reportFailure: false,
-    reportDefect: false,
-  });
-  const recordCockpitOpened = useEffectEvent(() => {
-    if (botId === null) return;
-    void recordUsage({
-      environmentId,
-      input: {
-        events: [{ surface: "mobile", category: "cockpit", eventType: "cockpit.opened", botId }],
-      },
-    });
-  });
-  const openedKey = enabled && botId !== null ? `${environmentId}:${botId}` : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- logs one mobile cockpit open event per bot view activation
-  useEffect(() => {
-    if (openedKey !== null) recordCockpitOpened();
-  }, [openedKey]);
-
-  const refresh = () => {
-    if (botId !== null) {
-      void recordUsage({
-        environmentId,
-        input: {
-          events: [
-            { surface: "mobile", category: "cockpit", eventType: "cockpit.refreshed", botId },
-          ],
-        },
-      });
-    }
-    query.refresh();
-  };
-  return {
-    snapshot: query.data,
-    loading: query.isPending,
-    error: query.error,
-    refresh,
-  };
-}
-
 /**
  * Clears a bot's unread dot once its conversation is on screen. The server pushes `botsChanged`,
  * so one write settles both the roster and this hook.
@@ -418,6 +446,50 @@ export function useMarkBotRead(context: BotThreadContext | null): void {
   // One key per unread conversation on screen, so switching bots marks the new one too.
   const readKey = unread && canMarkRead && botId !== null ? `${environmentId}:${botId}` : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opening a bot conversation tells the server it was read, which clears the roster's unread dot
+  useEffect(() => {
+    if (readKey !== null) markReadOnce();
+  }, [readKey]);
+}
+
+/**
+ * The ticket a thread belongs to, or null for Main and ordinary threads. Opening an unread ticket
+ * clears its dot once, so the Crew board and the Chats list agree with what is on screen.
+ */
+export function useActiveBotTicket(
+  environmentId: EnvironmentId | null,
+  threadId: string | null,
+): BotTicket | null {
+  const { tickets } = useBotTickets(environmentId, null, true);
+  const ticket =
+    threadId === null
+      ? null
+      : (tickets.find((candidate) => candidate.threadId === threadId) ?? null);
+  useMarkBotTicketRead(environmentId, ticket);
+  return ticket;
+}
+
+/** Clears a ticket's unread dot once its thread is on screen. */
+export function useMarkBotTicketRead(
+  environmentId: EnvironmentId | null,
+  ticket: BotTicket | null,
+): void {
+  const markRead = useAtomCommand(botPlatformEnvironment.ticketsMarkRead, {
+    label: "mark ticket read",
+    reportFailure: false,
+  });
+  const canMarkRead = useAtomValue(
+    botPlatformEnvironment.ticketsMarkRead.permissionAtom(environmentId),
+  );
+  const ticketId = ticket?.id ?? null;
+  const unread = ticket?.unread === true;
+  const markReadOnce = useEffectEvent(() => {
+    if (environmentId === null || ticketId === null) return;
+    void markRead({ environmentId, input: { ticketId } });
+  });
+  // One key per unread ticket on screen, so switching tickets marks the new one too.
+  const readKey =
+    unread && canMarkRead && ticketId !== null ? `${environmentId}:${ticketId}` : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opening a ticket thread tells the server it was read, which clears its unread dot
   useEffect(() => {
     if (readKey !== null) markReadOnce();
   }, [readKey]);
