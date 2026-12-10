@@ -1,8 +1,15 @@
 // No T3 imports inside the string; resolve Pi and typebox from the user's Pi install.
-import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+  T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { SKILL_TRAILING_PUNCTUATION } from "@t3tools/shared/composerInlineTokens";
+import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
 
 export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
+
+export const T3_MCP_BROWSER_TOOLS_ENV = "T3_MCP_BROWSER_TOOLS";
 
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
@@ -28,9 +35,15 @@ const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
 const BOT_SYSTEM_PROMPT_APPEND_ENV = ${JSON.stringify(T3_BOT_SYSTEM_PROMPT_APPEND_ENV)};
+const BROWSER_TOOLS_ENV = ${JSON.stringify(T3_MCP_BROWSER_TOOLS_ENV)};
+const BROWSER_INSTRUCTIONS = ${JSON.stringify(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim())};
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
 const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
 const SERVICE_TIER_COMMAND = ${JSON.stringify(PI_T3_SERVICE_TIER_COMMAND)};
+const PI_SKILL_MENTION_PATTERN = /(^|\\s)\\$([^\\s]+)/gu;
+const PI_SKILL_SCRIPT_PUNCTUATION = new RegExp(${JSON.stringify(SCRIPT_PUNCTUATION.source)}, "u");
+const PI_SKILL_TRAILING_PUNCTUATION = new Set(${JSON.stringify([...SKILL_TRAILING_PUNCTUATION])});
+const PI_CURRENCY_NAME_PATTERN = /^[0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?$/;
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE_CHANGE_TOOLS = new Set(${JSON.stringify(PI_FILE_CHANGE_TOOLS)});
@@ -342,9 +355,14 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     const nativeSkill = /^\\/skill:([^ ]+)(?: |$)/.exec(event.text)?.[1];
     const seen = new Set<string>(nativeSkill === undefined ? [] : [nativeSkill]);
     const blocks: string[] = [];
-    for (const match of event.text.matchAll(/(^|\\s)\\$([^\\s]+)(?=\\s|$)/g)) {
-      const name = match[2];
-      if (name === undefined || seen.has(name)) continue;
+    for (const match of event.text.matchAll(PI_SKILL_MENTION_PATTERN)) {
+      // Trim prose punctuation in one pass; a regex boundary here rescans long punctuation runs.
+      const token = match[2] ?? "";
+      const scriptEnd = token.search(PI_SKILL_SCRIPT_PUNCTUATION);
+      let end = scriptEnd < 0 ? token.length : scriptEnd;
+      while (end > 0 && PI_SKILL_TRAILING_PUNCTUATION.has(token.charAt(end - 1))) end--;
+      const name = token.slice(0, end);
+      if (name === "" || seen.has(name) || PI_CURRENCY_NAME_PATTERN.test(name)) continue;
       const command = commands.find((candidate) => candidate.name === "skill:" + name);
       if (command === undefined) continue;
       seen.add(name);
@@ -666,7 +684,10 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     const instructions =
       typeof botSystemPromptAppend === "string" && botSystemPromptAppend.length > 0
         ? botSystemPromptAppend
-        : ORCHESTRATION_INSTRUCTIONS + "\\n\\n" + PULL_REQUEST_LINKING_INSTRUCTIONS;
+        : ORCHESTRATION_INSTRUCTIONS +
+          "\\n\\n" +
+          PULL_REQUEST_LINKING_INSTRUCTIONS +
+          (env(BROWSER_TOOLS_ENV) === "1" ? "\\n\\n" + BROWSER_INSTRUCTIONS : "");
     // END LILBOT-HOOK
     const sections = event.systemPromptOptions?.sections;
     if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {

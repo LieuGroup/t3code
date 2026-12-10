@@ -9,6 +9,7 @@ export type ThreadInspectorMode =
   | "route"
   | "git"
   | "files"
+  | "agents"
   | "preview"
   // LILBOT-HOOK: bot-thread
   | "bot";
@@ -18,6 +19,8 @@ export type ThreadInspectorTarget = {
   readonly type: "thread" | "linkedThread" | "device" | "localPreview";
   readonly environmentId: string;
   readonly threadId: string;
+  /** Opened from the Agents inspector pane, so the preview header offers a Back button to Agents. */
+  readonly fromAgents?: boolean;
   readonly linked?: {
     readonly viaEnvironmentId: string;
     readonly label: string;

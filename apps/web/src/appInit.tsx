@@ -7,7 +7,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { createBrowserHistory, createHashHistory } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
-import { onCurrentMessagesChange } from "gt-react";
+import { msg, onCurrentMessagesChange } from "gt-react";
 
 import { applyAppearanceContrast } from "./appearanceContrast";
 import { applyAppearanceFontVariables, TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "./appearanceFonts";
@@ -187,7 +187,11 @@ function startDocumentTitle(router: AppRouter): void {
           appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
       }),
       // BEGIN LILBOT-HOOK: hide-bot-projects
-      projectTitle: isBotProject ? null : (project?.title ?? null),
+      projectTitle: isBotProject
+        ? null
+        : project?.isScratch
+          ? m(msg("No project"))
+          : (project?.title ?? null),
       threadTitle: isBotProject ? botDisplayName : (thread?.title ?? null),
       // END LILBOT-HOOK
       ...(getClientSettings().screenReaderWindowTitle && {

@@ -70,7 +70,8 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
     // END LILBOT-HOOK
     // BEGIN LILBOT-HOOK: bot-cockpit
     case "bot-cockpit":
-      // END LILBOT-HOOK
+    // END LILBOT-HOOK
+    case "subagents":
       return surface.id === surface.kind;
     case "preview":
       return surface.resourceId === null || typeof surface.resourceId === "string";

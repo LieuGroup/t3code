@@ -1179,6 +1179,7 @@ describe("BotPlatform server integration", () => {
 
           // 5. Pending Decision Card emits MilestoneHub thread.needs_input; resolving emits
           // thread.input_resolved and wakes the bot thread with the user's feedback note.
+          // @effect-diagnostics-next-line anyUnknownInErrorContext:off - the optional runtime hook keeps its upstream error type opaque in this integration harness.
           const proposed = (yield* server.botMcpRuntime.decisionPropose!({
             botId: bot.id,
             actionClass: "deploy.staging",
