@@ -29,6 +29,9 @@ import {
   shouldToastDesktopUpdateActionResult,
 } from "../desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
+// BEGIN LILBOT-HOOK: web-sidebar-update-pill
+import { useWebServerReleaseCheck } from "../bots/useWebServerReleaseCheck";
+// END LILBOT-HOOK
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -239,7 +242,16 @@ function SidebarUpdateControl() {
   const isDownloading = state?.status === "downloading";
   const localUpdateVersion =
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
-  const everything = useUpdateEverything(localUpdateVersion, undefined, isConfirmingEverything);
+  // BEGIN LILBOT-HOOK: web-sidebar-update-pill
+  // A browser has no desktop updater, so the fork's server release stands in for it.
+  const webRelease = useWebServerReleaseCheck();
+  const everything = useUpdateEverything(
+    localUpdateVersion,
+    undefined,
+    isConfirmingEverything,
+    webRelease.availableVersion,
+  );
+  // END LILBOT-HOOK
   const checkProviderUpdates = useCheckProviderUpdates();
   const runsEverything = everything.hasUpdates && !isDownloading;
   // A local update alone still confirms through the dialog when it would leave servers behind.
@@ -252,7 +264,7 @@ function SidebarUpdateControl() {
   const isRunningEverything = run !== null;
   const showCheckIcon = shouldShowDesktopUpdateCheckIcon({
     isAnimationLatched: isCheckAnimationLatched,
-    isChecking: state?.status === "checking" || isCheckingProviders,
+    isChecking: state?.status === "checking" || isCheckingProviders || webRelease.isChecking,
     prefersReducedMotion,
   });
   const { iconStatus, showUpdateDetails, showUpdateIconState } = resolveSidebarUpdatePresentation({
@@ -275,13 +287,15 @@ function SidebarUpdateControl() {
       : showCheckIcon
         ? gt`Checking for updates…`
         : (idleTooltip?.title ?? gt`Check for updates`);
+  // BEGIN LILBOT-HOOK: web-sidebar-update-pill
   const disabled = showCheckIcon
     ? true
     : runsEverything
       ? false
       : showUpdateDetails
         ? isDesktopUpdateButtonDisabled(state)
-        : !canCheckForUpdate(state);
+        : !(canCheckForUpdate(state) || webRelease.supported);
+  // END LILBOT-HOOK
   const isInteractionDisabled = disabled || isActionPending || isRunningEverything;
   const showReleaseNotesPopover =
     !isRunningEverything && shouldUseSidebarUpdateReleaseNotesPopover(showUpdateDetails, state);
@@ -309,11 +323,32 @@ function SidebarUpdateControl() {
         bridge && action === "none" && canCheckForUpdate(state)
           ? bridge.checkForUpdate()
           : undefined;
-      void Promise.allSettled([appCheck, checkProviderUpdates({ quiet: true })]).then(() =>
-        setProviderCheck(null),
+      // BEGIN LILBOT-HOOK: web-sidebar-update-pill
+      const webCheck =
+        !bridge && webRelease.supported ? webRelease.checkNow({ quiet: true }) : undefined;
+      // END LILBOT-HOOK
+      void Promise.allSettled([appCheck, checkProviderUpdates({ quiet: true }), webCheck]).then(
+        () => setProviderCheck(null),
       );
       return;
     }
+
+    // BEGIN LILBOT-HOOK: web-sidebar-update-pill
+    // A browser has no desktop bridge: check the fork's releases and providers instead.
+    if (!bridge && webRelease.supported) {
+      if (!prefersReducedMotion) {
+        setIsCheckAnimationLatched(true);
+        setCheckAnimationKey((key) => key + 1);
+      }
+      setIsActionPending(true);
+      setProviderCheck("button");
+      void Promise.allSettled([
+        webRelease.checkNow(),
+        checkProviderUpdates().finally(() => setProviderCheck(null)),
+      ]).then(() => setIsActionPending(false));
+      return;
+    }
+    // END LILBOT-HOOK
 
     if (!bridge || !state) return;
     setIsActionPending(true);
@@ -418,7 +453,7 @@ function SidebarUpdateControl() {
   const handleCheckAnimationIteration = () => {
     setIsCheckAnimationLatched(
       shouldContinueDesktopUpdateCheckAnimation({
-        isChecking: state?.status === "checking" || isCheckingProviders,
+        isChecking: state?.status === "checking" || isCheckingProviders || webRelease.isChecking,
         prefersReducedMotion,
       }),
     );
@@ -439,7 +474,9 @@ function SidebarUpdateControl() {
   );
 
   let control: ReactNode = null;
-  if (isElectron || runsEverything || isRunningEverything) {
+  // BEGIN LILBOT-HOOK: web-sidebar-update-pill
+  if (isElectron || webRelease.supported || runsEverything || isRunningEverything) {
+    // END LILBOT-HOOK
     const statusIcon = (
       <DesktopUpdateStatusIcon
         key={showCheckIcon ? checkAnimationKey : iconStatus}

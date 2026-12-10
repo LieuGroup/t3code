@@ -15,6 +15,11 @@ const mocks = vi.hoisted(() => {
     update: null as DesktopUpdateState | null,
     hasUpdates: false,
     rows: [] as ReadonlyArray<UpdateEverythingRow>,
+    webRelease: {
+      supported: false,
+      availableVersion: null as string | null,
+      checkNow: async () => null as string | null,
+    },
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -38,6 +43,14 @@ vi.mock("../../env", async (importOriginal) => ({
   get isElectron() {
     return mocks.isElectron;
   },
+}));
+vi.mock("../bots/useWebServerReleaseCheck", () => ({
+  useWebServerReleaseCheck: () => ({
+    supported: mocks.webRelease.supported,
+    availableVersion: mocks.webRelease.availableVersion,
+    isChecking: false,
+    checkNow: mocks.webRelease.checkNow,
+  }),
 }));
 vi.mock("./useUpdateEverything", async () => {
   const { useSyncExternalStore } = await import("react");

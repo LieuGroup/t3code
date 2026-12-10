@@ -66,6 +66,7 @@ export function useUpdateEverything(
   localUpdateVersion: string | null,
   channelSwitch?: ChannelSwitchRelease,
   lookUpNewest = false,
+  webTargetVersion?: string | null,
 ) {
   const { environments } = useEnvironments();
   const resolve = useMessages();
@@ -95,7 +96,9 @@ export function useUpdateEverything(
       : noRegistryLookupAtom,
   );
   const targetVersion = resolveFleetTargetVersion(
-    localUpdateVersion ?? APP_VERSION,
+    // BEGIN LILBOT-HOOK: web-sidebar-update-pill
+    localUpdateVersion ?? webTargetVersion ?? APP_VERSION,
+    // END LILBOT-HOOK
     AsyncResult.isSuccess(registry) ? (registry.value?.version ?? null) : null,
   );
   const { targets: servers, skipped } = channelSwitch
