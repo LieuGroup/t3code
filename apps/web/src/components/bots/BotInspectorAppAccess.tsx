@@ -17,8 +17,8 @@ const LEVEL_OPTIONS: ReadonlyArray<{
   readonly label: string;
 }> = [
   { value: "off", label: "Off" },
-  { value: "read", label: "Read" },
-  { value: "work", label: "Full access" },
+  { value: "read", label: "Chat" },
+  { value: "work", label: "Work" },
 ];
 
 export function describeAppAccessSummary(bot: BotProfile): string {

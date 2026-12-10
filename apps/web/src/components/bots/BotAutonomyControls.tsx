@@ -94,21 +94,14 @@ export function describeRoutinesSummary({
   readonly policy: BotAutonomyPolicy;
   readonly triggers: ReadonlyArray<BotTrigger>;
 }): string {
+  if (triggers.length === 0) return "None";
   const enabledCount = triggers.filter((trigger) => trigger.enabled).length;
   const autoPausedCount = triggers.filter((trigger) => trigger.pausedReason !== null).length;
   return [
-    enabledCount > 0 ? `${enabledCount} active` : "None",
+    `${enabledCount} active`,
     ...(autoPausedCount > 0 ? [`${autoPausedCount} auto-paused`] : []),
     `${policy.maxRunsPerDay}/day`,
   ].join(" · ");
-}
-
-export function describeWorkersSummary(workers: ReadonlyArray<BotTrackedWorker>): string {
-  const activeCount = workers.filter(isActiveWorker).length;
-  if (activeCount > 0) {
-    return `${activeCount} running`;
-  }
-  return `${workers.length} recent`;
 }
 
 export interface BotRoutinesControlsProps {
@@ -537,35 +530,37 @@ export function BotRoutinesControls({
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
-        <span className="text-xs text-foreground">Daily run cap</span>
-        <div className="w-28 shrink-0">
-          <NumberField
-            size="sm"
-            min={1}
-            max={MAX_RUNS_PER_DAY_CAP}
-            step={1}
-            disabled={disabled}
-            value={shownMaxRuns}
-            onValueChange={(value) => setRunsDraft({ syncedFrom: policy.maxRunsPerDay, value })}
-            onValueCommitted={commitMaxRuns}
-          >
-            <NumberFieldGroup>
-              <NumberFieldDecrement aria-label={"Decrease daily run cap"} />
-              <NumberFieldInput
-                aria-label={"Daily run cap"}
-                onKeyDown={(event) => {
-                  if (event.key !== "Enter") return;
-                  const input = event.currentTarget;
-                  input.blur();
-                  input.focus();
-                }}
-              />
-              <NumberFieldIncrement aria-label={"Increase daily run cap"} />
-            </NumberFieldGroup>
-          </NumberField>
+      {triggers.length > 0 ? (
+        <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
+          <span className="text-xs text-foreground">Daily run cap</span>
+          <div className="w-28 shrink-0">
+            <NumberField
+              size="sm"
+              min={1}
+              max={MAX_RUNS_PER_DAY_CAP}
+              step={1}
+              disabled={disabled}
+              value={shownMaxRuns}
+              onValueChange={(value) => setRunsDraft({ syncedFrom: policy.maxRunsPerDay, value })}
+              onValueCommitted={commitMaxRuns}
+            >
+              <NumberFieldGroup>
+                <NumberFieldDecrement aria-label={"Decrease daily run cap"} />
+                <NumberFieldInput
+                  aria-label={"Daily run cap"}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    const input = event.currentTarget;
+                    input.blur();
+                    input.focus();
+                  }}
+                />
+                <NumberFieldIncrement aria-label={"Increase daily run cap"} />
+              </NumberFieldGroup>
+            </NumberField>
+          </div>
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }
@@ -635,11 +630,6 @@ export function BotGuardrailsControls({
           <Toggle value="autonomous">Autonomous</Toggle>
           <Toggle value="ask-first">Ask first</Toggle>
         </ToggleGroup>
-        <p className="text-xs text-muted-foreground">
-          {approvalMode === "autonomous"
-            ? "Acts within guardrails; asks before protected or external side effects."
-            : "Asks for confirmation before structural or external changes."}
-        </p>
       </div>
 
       <div className="flex flex-col gap-1.5">

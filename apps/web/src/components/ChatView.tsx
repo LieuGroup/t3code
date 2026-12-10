@@ -447,6 +447,9 @@ import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
+// BEGIN LILBOT-HOOK: bot-crew
+import { BotPanelSettingsControl } from "./bots/BotPanelSettingsControl";
+// END LILBOT-HOOK
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
@@ -1365,6 +1368,21 @@ export default function ChatView(props: ChatViewProps) {
       ? scopeProjectRef(activeThreadEnvironmentId, activeThreadProjectId)
       : null;
   const activeProject = useProject(activeProjectRef);
+  // BEGIN LILBOT-HOOK: bot-crew
+  const isBotProjectThread = activeProject?.id.startsWith("project:bot:") === true;
+  const botCrewSurfaceOpen = rightPanelState.surfaces.some(
+    (surface) => surface.kind === "bot-crew",
+  );
+  const toggleBotSettingsPanel = () => {
+    if (!activeThreadRef) return;
+    const store = useRightPanelStore.getState();
+    if (activeRightPanelKind === "bot" && botCrewSurfaceOpen) {
+      store.open(activeThreadRef, "bot-crew");
+      return;
+    }
+    store.toggle(activeThreadRef, "bot");
+  };
+  // END LILBOT-HOOK
   const canMoveWorkspace = useAtomValue(canMoveThreadWorkspaceAtom(environmentId));
   const workspacePath = activeThread?.worktreePath ?? activeProject?.workspaceRoot;
   const missingPath = missingWorkspacePath(serverRuntime?.lastError);
@@ -4674,6 +4692,14 @@ export default function ChatView(props: ChatViewProps) {
           layoutControls={
             rightPanelOpen ? (
               <div className="mr-px flex items-center gap-1">
+                {/* BEGIN LILBOT-HOOK: bot-crew */}
+                {isBotProjectThread ? (
+                  <BotPanelSettingsControl
+                    active={activeRightPanelKind === "bot"}
+                    onToggle={toggleBotSettingsPanel}
+                  />
+                ) : null}
+                {/* END LILBOT-HOOK */}
                 <RightPanelMaximizeControl
                   maximized={rightPanelMaximized}
                   onToggle={toggleRightPanelMaximizedStable}
@@ -4717,6 +4743,19 @@ export default function ChatView(props: ChatViewProps) {
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+          // BEGIN LILBOT-HOOK: bot-crew
+          {...(isBotProjectThread
+            ? {
+                onAddBotCrew: () => {
+                  if (activeThreadRef)
+                    useRightPanelStore.getState().open(activeThreadRef, "bot-crew");
+                },
+                onAddBotSetup: () => {
+                  if (activeThreadRef) useRightPanelStore.getState().open(activeThreadRef, "bot");
+                },
+              }
+            : {})}
+          // END LILBOT-HOOK
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           diffAvailable={diffAvailable}

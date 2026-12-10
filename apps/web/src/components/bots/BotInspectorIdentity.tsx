@@ -1,11 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { BotProfile, EnvironmentId } from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { BotProfile, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
   ChevronDownIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
+  PlusIcon,
   StarIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -14,6 +16,7 @@ import { useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { cn } from "~/lib/utils";
 import { botPlatformEnvironment } from "~/state/botPlatform";
+import { useQuietThreadShell } from "~/state/entities";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -23,6 +26,7 @@ import { Textarea } from "../ui/textarea";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarPicker } from "./BotAvatarPicker";
 import { BotModelSelect } from "./BotModelSelect";
+import { useOpenBotConversation } from "./useBotPlatform";
 
 function BotQuickEdit({
   environmentId,
@@ -158,17 +162,35 @@ function BotQuickEdit({
 export function BotInspectorIdentity({
   environmentId,
   bot,
+  threadId,
+  mainThreadId,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bot: BotProfile;
+  readonly threadId: ThreadId;
+  readonly mainThreadId: ThreadId;
 }) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const canOperate = useAtomValue(botPlatformEnvironment.botsUpdate.permissionAtom(environmentId));
+  const canStart = useAtomValue(
+    botPlatformEnvironment.sessionsStartNewSession.permissionAtom(environmentId),
+  );
   const setRosterPrefs = useAtomCommand(botPlatformEnvironment.botsSetRosterPrefs);
   const setPrimary = useAtomCommand(botPlatformEnvironment.botsSetPrimary);
   const deleteBot = useAtomCommand(botPlatformEnvironment.botsDelete);
+  const { startSession } = useOpenBotConversation();
+  const mainShell = useQuietThreadShell(scopeThreadRef(environmentId, mainThreadId));
   const pinned = bot.pinnedAt !== null;
+
+  // `bot.modelSelection` is two-way synced with the composer; fall back to the live main thread
+  // shell so the engine line never looks blank while the bot record catches up.
+  const mainModel = bot.modelSelection?.model ?? mainShell?.modelSelection.model ?? null;
+  const engineParts = [
+    mainModel !== null ? `Main: ${mainModel}` : null,
+    bot.coderModelSelection != null ? `Workers: ${bot.coderModelSelection.model}` : null,
+    bot.loopModelSelection != null ? `Routines: ${bot.loopModelSelection.model}` : null,
+  ].filter((part): part is string => part !== null);
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -198,76 +220,90 @@ export function BotInspectorIdentity({
           {bot.description.length > 0 ? (
             <span className="truncate text-xs text-muted-foreground">{bot.description}</span>
           ) : null}
-          {bot.modelSelection !== null ||
-          bot.coderModelSelection !== null ||
-          bot.loopModelSelection !== null ? (
+          {engineParts.length > 0 ? (
             <span className="truncate font-mono text-2xs text-muted-foreground">
-              {[
-                bot.modelSelection?.model,
-                bot.coderModelSelection ? `workers: ${bot.coderModelSelection.model}` : null,
-                bot.loopModelSelection ? `routines: ${bot.loopModelSelection.model}` : null,
-              ]
-                .filter((part): part is string => part !== null && part !== undefined)
-                .join(" · ")}
+              {engineParts.join(" · ")}
             </span>
           ) : null}
         </div>
-        {canOperate ? (
+        {canOperate || canStart ? (
           <div className="flex shrink-0 items-center gap-1">
-            <Button size="xs" variant="outline" onClick={() => setEditing(true)}>
-              <PencilIcon />
-              Edit
-            </Button>
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button
-                    size="icon-xs"
-                    variant="outline"
-                    disabled={busy}
-                    aria-label={"More bot actions"}
-                  />
+            {canOperate ? (
+              <Button size="xs" variant="outline" onClick={() => setEditing(true)}>
+                <PencilIcon />
+                Edit
+              </Button>
+            ) : null}
+            {canStart ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  void run(() =>
+                    startSession(environmentId, bot.id, {
+                      botName: bot.name,
+                      currentThreadId: threadId,
+                    }),
+                  )
                 }
               >
-                <MoreHorizontalIcon />
-              </MenuTrigger>
-              <MenuPopup align="end">
-                <MenuItem
-                  disabled={busy}
-                  onClick={() =>
-                    void run(() =>
-                      setRosterPrefs({
-                        environmentId,
-                        input: { prefs: [{ botId: bot.id, pinned: !pinned }] },
-                      }),
-                    )
+                <PlusIcon />
+                New session
+              </Button>
+            ) : null}
+            {canOperate ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="outline"
+                      disabled={busy}
+                      aria-label={"More bot actions"}
+                    />
                   }
                 >
-                  {pinned ? <PinOffIcon /> : <PinIcon />}
-                  {pinned ? "Unpin" : "Pin"}
-                </MenuItem>
-                {bot.isPrimary ? null : (
+                  <MoreHorizontalIcon />
+                </MenuTrigger>
+                <MenuPopup align="end">
                   <MenuItem
                     disabled={busy}
                     onClick={() =>
-                      void run(() => setPrimary({ environmentId, input: { botId: bot.id } }))
+                      void run(() =>
+                        setRosterPrefs({
+                          environmentId,
+                          input: { prefs: [{ botId: bot.id, pinned: !pinned }] },
+                        }),
+                      )
                     }
                   >
-                    <StarIcon />
-                    Make primary
+                    {pinned ? <PinOffIcon /> : <PinIcon />}
+                    {pinned ? "Unpin" : "Pin"}
                   </MenuItem>
-                )}
-                <MenuSeparator />
-                <MenuItem
-                  variant="destructive"
-                  disabled={busy}
-                  onClick={() => void confirmDelete()}
-                >
-                  <Trash2Icon />
-                  Delete
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
+                  {bot.isPrimary ? null : (
+                    <MenuItem
+                      disabled={busy}
+                      onClick={() =>
+                        void run(() => setPrimary({ environmentId, input: { botId: bot.id } }))
+                      }
+                    >
+                      <StarIcon />
+                      Make primary
+                    </MenuItem>
+                  )}
+                  <MenuSeparator />
+                  <MenuItem
+                    variant="destructive"
+                    disabled={busy}
+                    onClick={() => void confirmDelete()}
+                  >
+                    <Trash2Icon />
+                    Delete
+                  </MenuItem>
+                </MenuPopup>
+              </Menu>
+            ) : null}
           </div>
         ) : null}
       </div>

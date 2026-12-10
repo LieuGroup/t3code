@@ -15,11 +15,13 @@ import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { SidebarGroup, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { BotAvatar } from "./BotAvatar";
+import { countActiveTickets, countNeedsInputTickets } from "./botCrewLogic";
 import { CreateBotDialog } from "./CreateBotDialog";
 import {
   useBotList,
   useBotPendingDecisions,
   useBotSessions,
+  useBotTickets,
   useBotTrackedWorkers,
   useOpenBotConversation,
 } from "./useBotPlatform";
@@ -38,16 +40,22 @@ function PinnedBotTile({
   bot,
   active,
   pendingCount,
+  needsInputCount,
+  activeTicketCount,
   activeWorkerCount,
   onOpen,
 }: {
   readonly bot: BotProfile;
   readonly active: boolean;
   readonly pendingCount: number;
+  readonly needsInputCount: number;
+  readonly activeTicketCount: number;
   readonly activeWorkerCount: number;
   readonly onOpen: () => void;
 }) {
-  const mood = pendingCount > 0 ? "waiting" : activeWorkerCount > 0 ? "working" : "idle";
+  const attentionCount = pendingCount + needsInputCount;
+  const mood =
+    attentionCount > 0 ? "waiting" : activeTicketCount + activeWorkerCount > 0 ? "working" : "idle";
   return (
     <button
       type="button"
@@ -59,16 +67,18 @@ function PinnedBotTile({
       <span className="w-full truncate text-center text-2xs font-medium text-sidebar-foreground">
         {bot.name}
       </span>
-      {pendingCount > 0 ? (
+      {attentionCount > 0 ? (
         <span className="absolute top-1 left-1">
           <Badge
             variant="warning"
             size="sm"
             aria-label={
-              pendingCount === 1 ? "1 approval waiting" : `${pendingCount} approvals waiting`
+              attentionCount === 1
+                ? "1 item needs attention"
+                : `${attentionCount} items need attention`
             }
           >
-            {pendingCount}
+            {attentionCount}
           </Badge>
         </span>
       ) : bot.unread ? (
@@ -82,22 +92,36 @@ function BotRow({
   bot,
   active,
   pendingCount,
+  needsInputCount,
+  activeTicketCount,
   activeWorkerCount,
   onOpen,
 }: {
   readonly bot: BotProfile;
   readonly active: boolean;
   readonly pendingCount: number;
+  readonly needsInputCount: number;
+  readonly activeTicketCount: number;
   readonly activeWorkerCount: number;
   readonly onOpen: () => void;
 }) {
+  const attentionCount = pendingCount + needsInputCount;
   const subtitle =
-    activeWorkerCount > 0
-      ? activeWorkerCount === 1
-        ? "1 worker running"
-        : `${activeWorkerCount} workers running`
-      : bot.description;
-  const mood = pendingCount > 0 ? "waiting" : activeWorkerCount > 0 ? "working" : "idle";
+    needsInputCount > 0
+      ? needsInputCount === 1
+        ? "1 ticket needs input"
+        : `${needsInputCount} tickets need input`
+      : activeTicketCount > 0
+        ? activeTicketCount === 1
+          ? "1 ticket running"
+          : `${activeTicketCount} tickets running`
+        : activeWorkerCount > 0
+          ? activeWorkerCount === 1
+            ? "1 worker running"
+            : `${activeWorkerCount} workers running`
+          : bot.description;
+  const mood =
+    attentionCount > 0 ? "waiting" : activeTicketCount + activeWorkerCount > 0 ? "working" : "idle";
   return (
     <SidebarMenuItem>
       <SidebarMenuButton size="lg" isActive={active} onClick={onOpen}>
@@ -110,15 +134,17 @@ function BotRow({
             </span>
           ) : null}
         </span>
-        {pendingCount > 0 ? (
+        {attentionCount > 0 ? (
           <Badge
             variant="warning"
             size="sm"
             aria-label={
-              pendingCount === 1 ? "1 approval waiting" : `${pendingCount} approvals waiting`
+              attentionCount === 1
+                ? "1 item needs attention"
+                : `${attentionCount} items need attention`
             }
           >
-            {pendingCount}
+            {attentionCount}
           </Badge>
         ) : bot.unread ? (
           <UnreadDot />
@@ -139,6 +165,7 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
   const sessions = useBotSessions(environmentId);
   const workers = useBotTrackedWorkers(environmentId);
   const pendingDecisions = useBotPendingDecisions(environmentId);
+  const tickets = useBotTickets(environmentId);
   const canCreate = useAtomValue(botPlatformEnvironment.botsCreate.permissionAtom(environmentId));
   const routeThreadId = useParams({ strict: false, select: (params) => params.threadId });
   const { openConversation } = useOpenBotConversation();
@@ -161,6 +188,15 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
         (activeWorkerCountByBotId.get(worker.botId) ?? 0) + 1,
       );
     }
+  }
+  const activeTicketCountByBotId = new Map<BotId, number>();
+  const needsInputCountByBotId = new Map<BotId, number>();
+  for (const bot of bots.data.bots) {
+    const botTickets = (tickets.data?.tickets ?? []).filter((ticket) => ticket.botId === bot.id);
+    const activeCount = countActiveTickets(botTickets);
+    if (activeCount > 0) activeTicketCountByBotId.set(bot.id, activeCount);
+    const needsInputCount = countNeedsInputTickets(botTickets);
+    if (needsInputCount > 0) needsInputCountByBotId.set(bot.id, needsInputCount);
   }
   const activeBotId =
     routeThreadId === undefined
@@ -208,6 +244,8 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
                     bot={bot}
                     active={bot.id === activeBotId}
                     pendingCount={pendingCountByBotId.get(bot.id) ?? 0}
+                    needsInputCount={needsInputCountByBotId.get(bot.id) ?? 0}
+                    activeTicketCount={activeTicketCountByBotId.get(bot.id) ?? 0}
                     activeWorkerCount={activeWorkerCountByBotId.get(bot.id) ?? 0}
                     onOpen={() => open(bot)}
                   />
@@ -228,6 +266,8 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
                         bot={bot}
                         active={bot.id === activeBotId}
                         pendingCount={pendingCountByBotId.get(bot.id) ?? 0}
+                        needsInputCount={needsInputCountByBotId.get(bot.id) ?? 0}
+                        activeTicketCount={activeTicketCountByBotId.get(bot.id) ?? 0}
                         activeWorkerCount={activeWorkerCountByBotId.get(bot.id) ?? 0}
                         onOpen={() => open(bot)}
                       />
@@ -243,6 +283,8 @@ export function BotsSidebarSection({ environmentId }: { readonly environmentId: 
                     bot={bot}
                     active={bot.id === activeBotId}
                     pendingCount={pendingCountByBotId.get(bot.id) ?? 0}
+                    needsInputCount={needsInputCountByBotId.get(bot.id) ?? 0}
+                    activeTicketCount={activeTicketCountByBotId.get(bot.id) ?? 0}
                     activeWorkerCount={activeWorkerCountByBotId.get(bot.id) ?? 0}
                     onOpen={() => open(bot)}
                   />

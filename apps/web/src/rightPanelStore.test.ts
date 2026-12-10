@@ -475,6 +475,29 @@ describe("rightPanelStore", () => {
     });
   });
 
+  it("migrates a saved Cockpit tab to the Crew surface", () => {
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "bot-cockpit",
+          surfaces: [
+            { id: "bot", kind: "bot" },
+            { id: "bot-cockpit", kind: "bot-cockpit" },
+          ],
+        },
+      },
+    });
+    expect(selectThreadRightPanelState(migrated.byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "bot-crew",
+      surfaces: [
+        { id: "bot", kind: "bot" },
+        { id: "bot-crew", kind: "bot-crew" },
+      ],
+    });
+  });
+
   it("walks a folder browser up and back down in one tab", () => {
     const store = useRightPanelStore.getState();
     const state = () =>

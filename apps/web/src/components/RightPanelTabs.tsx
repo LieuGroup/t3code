@@ -59,8 +59,8 @@ import {
   FileDiff,
   Files,
   Globe2,
-  // BEGIN LILBOT-HOOK: bot-cockpit
-  LayoutDashboardIcon,
+  // BEGIN LILBOT-HOOK: bot-crew
+  UsersIcon,
   // END LILBOT-HOOK
   MessagesSquare,
   Plus,
@@ -189,6 +189,11 @@ export interface RightPanelTabsProps {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  // BEGIN LILBOT-HOOK: bot-crew
+  /** Bot threads offer their Crew and Bot tabs from the `+` menu. */
+  onAddBotCrew?: (() => void) | undefined;
+  onAddBotSetup?: (() => void) | undefined;
+  // END LILBOT-HOOK
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -383,6 +388,10 @@ function RightPanelEmptyState(props: {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  // BEGIN LILBOT-HOOK: bot-crew
+  onAddBotCrew?: (() => void) | undefined;
+  onAddBotSetup?: (() => void) | undefined;
+  // END LILBOT-HOOK
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -485,6 +494,34 @@ function RightPanelEmptyState(props: {
           },
         ]
       : []),
+    // BEGIN LILBOT-HOOK: bot-crew
+    ...(props.onAddBotCrew
+      ? [
+          {
+            label: messages("Crew"),
+            description: messages("Tickets and workers for this bot."),
+            icon: UsersIcon,
+            shortcut: "",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddBotCrew,
+          },
+        ]
+      : []),
+    ...(props.onAddBotSetup
+      ? [
+          {
+            label: messages("Bot"),
+            description: messages("Settings, schedules, and memory for this bot."),
+            icon: Bot,
+            shortcut: "",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddBotSetup,
+          },
+        ]
+      : []),
+    // END LILBOT-HOOK
   ] as const;
 
   type SurfaceAction = (typeof actions)[number];
@@ -686,12 +723,12 @@ function surfaceTitle(
     // BEGIN LILBOT-HOOK: bot-inspector
     case "bot":
       // oxlint-disable-next-line t3code/no-untranslated-copy -- bot platform copy stays English
-      return "Setup";
+      return "Bot";
     // END LILBOT-HOOK
-    // BEGIN LILBOT-HOOK: bot-cockpit
-    case "bot-cockpit":
+    // BEGIN LILBOT-HOOK: bot-crew
+    case "bot-crew":
       // oxlint-disable-next-line t3code/no-untranslated-copy -- bot platform copy stays English
-      return "Cockpit";
+      return "Crew";
     // END LILBOT-HOOK
     case "thread":
       // Until the thread's own title loads.
@@ -815,9 +852,9 @@ function SurfaceIcon({
     case "bot":
       return <Bot className="size-3 shrink-0" />;
     // END LILBOT-HOOK
-    // BEGIN LILBOT-HOOK: bot-cockpit
-    case "bot-cockpit":
-      return <LayoutDashboardIcon className="size-3 shrink-0" />;
+    // BEGIN LILBOT-HOOK: bot-crew
+    case "bot-crew":
+      return <UsersIcon className="size-3 shrink-0" />;
     // END LILBOT-HOOK
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
@@ -1463,6 +1500,32 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           },
         ]
       : []),
+    // BEGIN LILBOT-HOOK: bot-crew
+    ...(props.onAddBotCrew
+      ? [
+          {
+            label: messages("Crew"),
+            icon: UsersIcon,
+            shortcut: "",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddBotCrew,
+          },
+        ]
+      : []),
+    ...(props.onAddBotSetup
+      ? [
+          {
+            label: messages("Bot"),
+            icon: Bot,
+            shortcut: "",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddBotSetup,
+          },
+        ]
+      : []),
+    // END LILBOT-HOOK
   ] as const;
   const canAddSurface = addSurfaceActions.some((action) => action.available);
 
@@ -1982,6 +2045,10 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
             onAddSideChat={props.onAddSideChat}
+            // BEGIN LILBOT-HOOK: bot-crew
+            onAddBotCrew={props.onAddBotCrew}
+            onAddBotSetup={props.onAddBotSetup}
+            // END LILBOT-HOOK
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}

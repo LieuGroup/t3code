@@ -68,8 +68,8 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
     // BEGIN LILBOT-HOOK: bot-inspector
     case "bot":
     // END LILBOT-HOOK
-    // BEGIN LILBOT-HOOK: bot-cockpit
-    case "bot-cockpit":
+    // BEGIN LILBOT-HOOK: bot-crew
+    case "bot-crew":
     // END LILBOT-HOOK
     case "subagents":
       return surface.id === surface.kind;
@@ -137,6 +137,15 @@ const renamedSideChatTab = (entry: unknown): unknown => {
   return { ...view, surface: decodeThreadSurface(view.surface) };
 };
 
+// BEGIN LILBOT-HOOK: bot-crew
+/** A closed Cockpit tab saved before the surface became `bot-crew`. */
+const renamedBotCockpitTab = (entry: unknown): unknown => {
+  const view = entry as { kind?: unknown; surface?: { kind?: unknown } | null } | null;
+  if (view?.kind !== "panel-tab" || view.surface?.kind !== "bot-cockpit") return entry;
+  return { ...view, surface: { id: "bot-crew", kind: "bot-crew" } };
+};
+// END LILBOT-HOOK
+
 export const useClosedViewStore = create<ClosedViewStoreState>()(
   persist(
     (set) => ({
@@ -171,13 +180,19 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
       storage: createJSONStorage(() =>
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
       ),
-      version: 3,
+      version: 4,
       migrate: (persisted) => {
         const entries = (persisted as Partial<Pick<ClosedViewStoreState, "entries">> | null)
           ?.entries;
         return {
           entries: Array.isArray(entries)
-            ? entries.map(renamedSideChatTab).filter(isClosedViewEntry).filter(isPersistentView)
+            ? entries
+                .map(renamedSideChatTab)
+                // BEGIN LILBOT-HOOK: bot-crew
+                .map(renamedBotCockpitTab)
+                // END LILBOT-HOOK
+                .filter(isClosedViewEntry)
+                .filter(isPersistentView)
             : [],
         };
       },
