@@ -458,8 +458,12 @@ const withBotMcpRouteAndPlatform = (
     yield* run({ port, botId, masterSecret, ticketCalls });
   }).pipe(
     Effect.scoped,
-    Effect.provide(NodeHttpServer.layerTest),
-    Effect.provide(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)),
+    Effect.provide(
+      Layer.merge(
+        NodeHttpServer.layerTest,
+        Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto),
+      ),
+    ),
   );
 
 describe("POST /bot/mcp caller thread header", () => {
