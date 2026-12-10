@@ -217,6 +217,7 @@ const startMockMcpServer = (
               return;
             }
             if (isDelayedMockResult(result)) {
+              // @effect-diagnostics-next-line globalTimers:off - the mock listener schedules a real socket write, not an Effect.sleep.
               setTimeout(() => writeJson(result.result), result.mockDelayMs);
               return;
             }

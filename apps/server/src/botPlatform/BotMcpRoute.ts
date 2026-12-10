@@ -1,4 +1,4 @@
-// @effect-diagnostics anyUnknownInErrorContext:off anyUnknownInRequirementsContext:off -- the JSON-RPC boundary normalizes runtime failures into protocol responses.
+// @effect-diagnostics anyUnknownInErrorContext:off anyUnknownInRequirementsContext:off tryCatchInEffectGen:off -- the JSON-RPC boundary normalizes runtime failures into protocol responses, and webhook key decoding uses a local try/catch to reject malformed percent-escapes.
 import {
   BOT_MCP_ENDPOINT_PATH,
   BOT_MCP_OAUTH_CALLBACK_PATH,

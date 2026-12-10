@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- runs a bounded 0-token shell preflight command inside the bot workspace via node:child_process.
+// @effect-diagnostics nodeBuiltinImport:off globalTimersInEffect:off -- runs a bounded 0-token shell preflight command inside the bot workspace via node:child_process, and the kill timer lives inside Effect.callback where a host timer is the point.
 import * as NodeChildProcess from "node:child_process";
 
 import type { BotId, BotTriggerId } from "@t3tools/contracts";
